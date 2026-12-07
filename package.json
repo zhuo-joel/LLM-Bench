@@ -1,0 +1,33 @@
+{
+  "name": "llm-bench",
+  "private": true,
+  "version": "1.0.0",
+  "description": "大模型性能与功能评测台（纯前端，OpenAI 兼容接口）",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview",
+    "proxy": "node server/proxy.mjs",
+    "mock": "node server/mock-llm.mjs",
+    "smoke": "vite build --config scripts/smoke.vite.config.ts && node dist-smoke/smoke.js",
+    "smoke:kvv": "vite build --config scripts/smoke-kvv.vite.config.ts && node dist-smoke-kvv/smoke-kvv.js",
+    "verify:report": "vite build --config scripts/verify-report.vite.config.ts && node dist-verify-report/verify-report.js"
+  },
+  "dependencies": {
+    "ajv": "^8.20.0",
+    "lucide-react": "^1.88.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}

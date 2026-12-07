@@ -1,0 +1,448 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  CheckSquare,
+  FileBarChart2,
+  History,
+  Menu,
+  Rocket,
+  ShieldCheck,
+  Square,
+  X,
+} from 'lucide-react';
+import { ConfigPanel, type ConnState } from './components/ConfigPanel';
+import { FuncTab } from './components/FuncTab';
+import { HistoryTab } from './components/HistoryTab';
+import { KvvTab } from './components/KvvTab';
+import { LogPanel } from './components/LogPanel';
+import { PerfTab } from './components/PerfTab';
+import { ReportTab } from './components/ReportTab';
+import { Button, cx } from './components/ui';
+import { FUNC_CASES } from './engine/funcCases';
+import { PERF_SUITES, totalEstimatedRequests } from './engine/perfSuites';
+import { buildReport, runFuncCases, runPerfSuites } from './engine/runner';
+import { KVV_SUITES, kvvGate, runKvvSuites } from './kvv/suites';
+import type { KvvParams, KvvSuiteResult } from './kvv/suites';
+import { chat, listModels } from './lib/client';
+import {
+  clearHistory,
+  deleteHistory,
+  loadConfig,
+  loadFuncParams,
+  loadHistory,
+  loadKvvParams,
+  loadPerfParams,
+  saveConfig,
+  saveFuncParams,
+  saveKvvParams,
+  savePerfParams,
+  saveReportToHistory,
+} from './lib/storage';
+import type {
+  EndpointConfig,
+  FuncParams,
+  FuncResult,
+  LogEntry,
+  LogLevel,
+  PerfParams,
+  PerfSuiteResult,
+  Report,
+  RequestRecord,
+} from './types';
+
+type Tab = 'perf' | 'func' | 'kvv' | 'report' | 'history';
+type Running = 'perf' | 'func' | 'kvv' | 'all' | null;
+
+export default function App() {
+  const [cfg, setCfg] = useState<EndpointConfig>(() => loadConfig());
+  const [persistKey, setPersistKey] = useState<boolean>(() => !!loadConfig().apiKey);
+  const [perfParams, setPerfParams] = useState<PerfParams>(() => loadPerfParams());
+  const [funcParams, setFuncParams] = useState<FuncParams>(() => loadFuncParams());
+  const [kvvParams, setKvvParams] = useState<KvvParams>(() => loadKvvParams());
+  const [selectedSuites, setSelectedSuites] = useState<string[]>(() => PERF_SUITES.map((s) => s.id));
+  const [selectedCases, setSelectedCases] = useState<string[]>(() => FUNC_CASES.map((c) => c.id));
+  const [selectedKvv, setSelectedKvv] = useState<string[]>(() => KVV_SUITES.map((s) => s.id));
+  const [kvvResults, setKvvResults] = useState<KvvSuiteResult[]>([]);
+  const [tab, setTab] = useState<Tab>('perf');
+  const [running, setRunning] = useState<Running>(null);
+  const [progress, setProgress] = useState({ done: 0, total: 0, label: '' });
+  const [records, setRecords] = useState<RequestRecord[]>([]);
+  const [funcResults, setFuncResults] = useState<FuncResult[]>([]);
+  const [report, setReport] = useState<Report | null>(null);
+  const [history, setHistory] = useState<Report[]>(() => loadHistory());
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [conn, setConn] = useState<ConnState>({ status: 'idle', message: '' });
+  const [models, setModels] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [showConfig, setShowConfig] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const logId = useRef(0);
+
+  const log = useCallback((msg: string, level: LogLevel = 'info') => {
+    logId.current += 1;
+    const entry: LogEntry = { id: logId.current, at: Date.now(), level, msg };
+    setLogs((prev) => [...prev.slice(-299), entry]);
+  }, []);
+
+  useEffect(() => {
+    saveConfig(cfg, persistKey);
+  }, [cfg, persistKey]);
+  useEffect(() => {
+    savePerfParams(perfParams);
+  }, [perfParams]);
+  useEffect(() => {
+    saveFuncParams(funcParams);
+  }, [funcParams]);
+  useEffect(() => {
+    saveKvvParams(kvvParams);
+  }, [kvvParams]);
+
+  const validate = useCallback((): string | null => {
+    if (!cfg.baseUrl.trim()) return '请先填写接口地址';
+    if (!/^https?:\/\//i.test(cfg.baseUrl.trim())) return '接口地址需要以 http:// 或 https:// 开头';
+    if (!cfg.model.trim()) return '请先填写模型 ID';
+    return null;
+  }, [cfg]);
+
+  const testConnection = useCallback(async () => {
+    const err = validate();
+    if (err) {
+      setConn({ status: 'error', message: err });
+      return;
+    }
+    setConn({ status: 'testing', message: '正在发送探测请求…' });
+    const r = await chat(cfg, {
+      messages: [{ role: 'user', content: '请只回复 OK' }],
+      maxTokens: 16,
+      temperature: 0,
+      stream: false,
+    });
+    if (r.ok) {
+      const reply = (r.content || r.reasoning || '').trim().slice(0, 40);
+      setConn({ status: 'ok', message: `连接成功，模型回复：「${reply || '(空)'}」`, latencyMs: r.totalMs });
+      log(`连接测试成功，耗时 ${Math.round(r.totalMs)} ms`, 'success');
+    } else {
+      setConn({ status: 'error', message: r.error || '连接失败' });
+      log(`连接测试失败：${r.error}`, 'error');
+    }
+  }, [cfg, log, validate]);
+
+  const fetchModels = useCallback(async () => {
+    const err = validate();
+    if (err) {
+      setConn({ status: 'error', message: err });
+      return;
+    }
+    setFetchingModels(true);
+    const r = await listModels(cfg);
+    setFetchingModels(false);
+    if (r.ok) {
+      setModels(r.models);
+      log(`已获取 ${r.models.length} 个模型`, r.models.length ? 'success' : 'warn');
+      if (!r.models.length) setConn({ status: 'error', message: '接口返回的模型列表为空' });
+    } else {
+      log(`获取模型列表失败：${r.error}`, 'error');
+      setConn({ status: 'error', message: `获取模型列表失败：${r.error}` });
+    }
+  }, [cfg, log, validate]);
+
+  const stop = useCallback(() => {
+    abortRef.current?.abort();
+    log('已请求停止测试，正在等待进行中的请求结束…', 'warn');
+  }, [log]);
+
+  const execute = useCallback(
+    async (kind: Exclude<Running, null>) => {
+      const err = validate();
+      if (err) {
+        log(err, 'error');
+        setConn({ status: 'error', message: err });
+        setShowConfig(true);
+        return;
+      }
+      const ac = new AbortController();
+      abortRef.current = ac;
+      setRunning(kind);
+      const startedAt = Date.now();
+      let suites: PerfSuiteResult[] = [];
+      let fResults: FuncResult[] = [];
+      let kResults: KvvSuiteResult[] = [];
+
+      try {
+        if (kind !== 'func' && kind !== 'kvv') {
+          const total = totalEstimatedRequests(perfParams, selectedSuites);
+          let done = 0;
+          setRecords([]);
+          setProgress({ done: 0, total, label: '准备中' });
+          log(`开始性能测试，共 ${selectedSuites.length} 个套件，预计 ${total} 个请求`);
+          suites = await runPerfSuites(selectedSuites, {
+            cfg,
+            params: perfParams,
+            signal: ac.signal,
+            record: (r) => {
+              done += 1;
+              setRecords((prev) => [...prev, r]);
+              setProgress({ done, total, label: `${r.label}` });
+            },
+            log,
+            onSuite: (s, i, n) => log(`性能套件 ${i}/${n} 完成：${s.name}`, 'info'),
+          });
+        }
+
+        if (kind !== 'perf' && kind !== 'kvv') {
+          const cases = FUNC_CASES.filter((c) => selectedCases.includes(c.id));
+          setFuncResults([]);
+          setProgress({ done: 0, total: cases.length, label: '准备中' });
+          log(`开始功能测试，共 ${cases.length} 项用例`);
+          fResults = await runFuncCases(cases, {
+            cfg,
+            params: funcParams,
+            signal: ac.signal,
+            log,
+            onResult: (r, done, total) => {
+              setFuncResults((prev) => [...prev, r]);
+              setProgress({ done, total, label: r.name });
+            },
+          });
+        }
+
+        // KVV 契约预检：单独运行，或作为完整评测的前置环节
+        if (kind === 'kvv' || kind === 'all') {
+          const defs = KVV_SUITES.filter((s) => selectedKvv.includes(s.id));
+          const total = defs.reduce((a, s) => a + s.estimate(kvvParams), 0);
+          let done = 0;
+          setKvvResults([]);
+          setProgress({ done: 0, total, label: '契约预检准备中' });
+          log(`开始 KVV 契约预检，共 ${defs.length} 个套件，预计 ${total} 个请求`);
+          const acc: KvvSuiteResult[] = [];
+          kResults = await runKvvSuites(
+            selectedKvv,
+            {
+              cfg,
+              params: kvvParams,
+              signal: ac.signal,
+              log,
+              onCheck: (_suiteId, c) => {
+                done += 1;
+                setProgress({ done, total, label: c.name });
+              },
+            },
+            (s) => {
+              acc.push(s);
+              setKvvResults([...acc]);
+            },
+          );
+        }
+
+        const rep = buildReport({
+          cfg,
+          perfParams,
+          funcParams,
+          suites,
+          funcResults: fResults,
+          kvvParams,
+          kvvSuites: kResults,
+          durationMs: Date.now() - startedAt,
+        });
+        setReport(rep);
+        const saved = saveReportToHistory(rep);
+        if (!saved.ok && saved.error) log(saved.error, 'warn');
+        setHistory(loadHistory());
+        setTab('report');
+        const kvvNote = rep.kvv?.suites.length
+          ? `，KVV 预检 ${kvvGate(rep.kvv.suites).passed ? '通过' : '未通过'}`
+          : '';
+        log(
+          `评测完成：综合 ${rep.score.total} 分（${rep.score.grade}），性能 ${rep.score.perfScore}，功能 ${rep.score.funcScore}${kvvNote}`,
+          'success',
+        );
+      } catch (e) {
+        log(`执行出错：${(e as Error).message}`, 'error');
+      } finally {
+        setRunning(null);
+        abortRef.current = null;
+      }
+    },
+    [
+      cfg,
+      funcParams,
+      kvvParams,
+      log,
+      perfParams,
+      selectedCases,
+      selectedKvv,
+      selectedSuites,
+      validate,
+    ],
+  );
+
+  const tabs: { id: Tab; label: string; icon: typeof Activity }[] = [
+    { id: 'perf', label: '性能测试', icon: Activity },
+    { id: 'func', label: '功能测试', icon: CheckSquare },
+    { id: 'kvv', label: 'KVV 预检', icon: ShieldCheck },
+    { id: 'report', label: '评测报告', icon: FileBarChart2 },
+    { id: 'history', label: '历史记录', icon: History },
+  ];
+
+  return (
+    <div className="flex h-screen overflow-hidden">
+      {showConfig && (
+        <div
+          className="no-print fixed inset-0 z-20 bg-slate-900/30 lg:hidden"
+          onClick={() => setShowConfig(false)}
+        />
+      )}
+
+      <aside
+        className={cx(
+          'no-print fixed inset-y-0 left-0 z-30 w-80 shrink-0 border-r border-slate-200 bg-white transition-transform lg:static lg:translate-x-0',
+          showConfig ? 'translate-x-0' : '-translate-x-full',
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => setShowConfig(false)}
+          className="absolute top-3 right-3 rounded p-1 text-slate-400 hover:bg-slate-100 lg:hidden cursor-pointer"
+        >
+          <X className="h-4 w-4" />
+        </button>
+        <ConfigPanel
+          cfg={cfg}
+          onChange={setCfg}
+          persistKey={persistKey}
+          onPersistKey={setPersistKey}
+          conn={conn}
+          onTest={testConnection}
+          models={models}
+          onFetchModels={fetchModels}
+          fetchingModels={fetchingModels}
+          disabled={running !== null}
+        />
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="no-print flex shrink-0 flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-4 py-2.5">
+          <button
+            type="button"
+            onClick={() => setShowConfig(true)}
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden cursor-pointer"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+
+          <div className="flex items-center gap-2">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white">
+              <Activity className="h-4 w-4" />
+            </div>
+            <div className="leading-tight">
+              <div className="text-sm font-semibold text-slate-800">LLM Bench</div>
+              <div className="text-[11px] text-slate-400">大模型性能与功能评测台</div>
+            </div>
+          </div>
+
+          <nav className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+            {tabs.map((t) => {
+              const Icon = t.icon;
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setTab(t.id)}
+                  className={cx(
+                    'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition cursor-pointer',
+                    active ? 'bg-white text-indigo-600 shadow-2xs' : 'text-slate-600 hover:text-slate-900',
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {t.label}
+                  {t.id === 'report' && report && (
+                    <span className="ml-0.5 rounded bg-indigo-50 px-1 text-[10px] text-indigo-600">
+                      {report.score.grade}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="ml-auto flex items-center gap-2">
+            <span className="hidden max-w-56 truncate text-xs text-slate-400 xl:block" title={`${cfg.baseUrl} · ${cfg.model}`}>
+              {cfg.model || '未选择模型'}
+            </span>
+            {running ? (
+              <Button variant="danger" size="sm" onClick={stop}>
+                <Square className="h-3.5 w-3.5" /> 停止
+              </Button>
+            ) : (
+              <Button size="sm" onClick={() => execute('all')}>
+                <Rocket className="h-3.5 w-3.5" /> 运行完整评测
+              </Button>
+            )}
+          </div>
+        </header>
+
+        <main className="flex-1 overflow-y-auto p-4 lg:p-5">
+          <div className="mx-auto max-w-6xl">
+            {tab === 'perf' && (
+              <PerfTab
+                params={perfParams}
+                onParams={setPerfParams}
+                selected={selectedSuites}
+                onSelected={setSelectedSuites}
+                running={running !== null && running !== 'func' && running !== 'kvv'}
+                progress={progress}
+                records={records}
+                onRun={() => execute('perf')}
+                onStop={stop}
+              />
+            )}
+            {tab === 'func' && (
+              <FuncTab
+                params={funcParams}
+                onParams={setFuncParams}
+                selected={selectedCases}
+                onSelected={setSelectedCases}
+                running={running !== null && running !== 'perf' && running !== 'kvv'}
+                progress={progress}
+                results={funcResults}
+                onRun={() => execute('func')}
+                onStop={stop}
+              />
+            )}
+            {tab === 'kvv' && (
+              <KvvTab
+                params={kvvParams}
+                onParams={setKvvParams}
+                selected={selectedKvv}
+                onSelected={setSelectedKvv}
+                running={running !== null && running !== 'perf' && running !== 'func'}
+                progress={progress}
+                suites={kvvResults}
+                onRun={() => execute('kvv')}
+                onStop={stop}
+              />
+            )}
+            {tab === 'report' && (
+              <ReportTab report={report} onRunAll={() => execute('all')} running={running !== null} />
+            )}
+            {tab === 'history' && (
+              <HistoryTab
+                history={history}
+                currentId={report?.id}
+                onView={(r) => {
+                  setReport(r);
+                  setTab('report');
+                }}
+                onDelete={(id) => setHistory(deleteHistory(id))}
+                onClear={() => setHistory(clearHistory())}
+              />
+            )}
+          </div>
+        </main>
+
+        <LogPanel logs={logs} onClear={() => setLogs([])} />
+      </div>
+    </div>
+  );
+}

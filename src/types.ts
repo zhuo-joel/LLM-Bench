@@ -1,8 +1,17 @@
 // 全局类型定义
 
 import type { KvvParams, KvvSuiteResult } from './kvv/suites';
+import type { AccParams, AccSuiteResult, AccuracyRow } from './acceptance/suites';
 
 export type ApiFormat = 'openai' | 'anthropic';
+
+/** 思考模式参数风格：
+ * - none：不传思考参数（默认，行为与旧版本一致）
+ * - standard：标准 reasoning_effort（vLLM / SGLang / OpenRouter 等）
+ * - kimi：Kimi 私有 thinking 对象（{"type":"enabled|disabled","keep":"all","effort":...}）
+ * - template_kwargs：chat_template_kwargs.thinking（部分开源部署）
+ */
+export type ThinkingStyle = 'none' | 'standard' | 'kimi' | 'template_kwargs';
 
 /** 被测模型端点配置 */
 export interface EndpointConfig {
@@ -22,6 +31,10 @@ export interface EndpointConfig {
   stream: boolean;
   /** 推理模型模式：使用 max_completion_tokens 且不传 temperature */
   reasoningMode: boolean;
+  /** 思考参数风格（none 表示不开启思考开关支持） */
+  thinkingStyle: ThinkingStyle;
+  /** 默认是否开启思考（thinkingStyle 非 none 时生效） */
+  thinkingDefault: boolean;
 }
 
 export interface ChatMessage {
@@ -125,6 +138,18 @@ export interface PerfParams {
   longTaskInputs: number[];
   /** 超长任务：长输出目标（tokens） */
   longTaskOutputs: number[];
+  /** 上下文×并发探测：目标上下文长度阶梯（tokens），覆盖 128K/256K/512K/1M */
+  ctxProbeLengths: number[];
+  /** 上下文×并发探测：起始并发（逐级加倍加压） */
+  ctxProbeStartConcurrency: number;
+  /** 上下文×并发探测：安全上限（探测不预设并发上限，仅防止失控的保护值） */
+  ctxProbeMaxConcurrency: number;
+  /** 上下文×并发探测：每个并发级别的请求数 */
+  ctxProbeRequestsPerLevel: number;
+  /** 上下文×并发探测达标线：端到端 P95 上限（ms） */
+  ctxProbeSlaMs: number;
+  /** 上下文×并发探测达标线：最低成功率（%） */
+  ctxProbeMinSuccess: number;
 }
 
 export interface PerfTable {
@@ -373,6 +398,15 @@ export interface Report {
     params: KvvParams;
     suites: KvvSuiteResult[];
   };
+  /** 供应商接入验收结果（可选） */
+  acceptance?: {
+    params: AccParams;
+    suites: AccSuiteResult[];
+    accuracy: AccuracyRow[];
+    accuracyTolerancePct: number;
+  };
+  /** 评分所用统一标准的版本号，保证报告可复现、可对比 */
+  standardVersion: string;
   score: ScoreBreakdown;
   findings: Finding[];
   userAgent: string;

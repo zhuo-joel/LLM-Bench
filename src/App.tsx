@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   CheckSquare,
+  ClipboardCheck,
   FileBarChart2,
   History,
   Menu,
@@ -10,6 +11,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import { AcceptanceTab } from './components/AcceptanceTab';
 import { ConfigPanel, type ConnState } from './components/ConfigPanel';
 import { FuncTab } from './components/FuncTab';
 import { HistoryTab } from './components/HistoryTab';
@@ -23,21 +25,33 @@ import { PERF_SUITES, totalEstimatedRequests } from './engine/perfSuites';
 import { buildReport, runFuncCases, runPerfSuites } from './engine/runner';
 import { KVV_SUITES, kvvGate, runKvvSuites } from './kvv/suites';
 import type { KvvParams, KvvSuiteResult } from './kvv/suites';
+import { ACC_SUITES, accGate, runAccSuites } from './acceptance/suites';
+import type { AccParams, AccuracyRow, AccSuiteResult } from './acceptance/suites';
 import { chat, listModels } from './lib/client';
 import {
   clearHistory,
   deleteHistory,
+  loadAccParams,
+  loadAccuracyRows,
+  loadAccuracyTolerance,
   loadConfig,
   loadFuncParams,
   loadHistory,
   loadKvvParams,
   loadPerfParams,
+  loadStandard,
+  resetStandard,
+  saveAccParams,
+  saveAccuracyRows,
+  saveAccuracyTolerance,
   saveConfig,
   saveFuncParams,
   saveKvvParams,
   savePerfParams,
   saveReportToHistory,
+  saveStandard,
 } from './lib/storage';
+import type { ScoreStandard } from './lib/standard';
 import type {
   EndpointConfig,
   FuncParams,
@@ -50,8 +64,8 @@ import type {
   RequestRecord,
 } from './types';
 
-type Tab = 'perf' | 'func' | 'kvv' | 'report' | 'history';
-type Running = 'perf' | 'func' | 'kvv' | 'all' | null;
+type Tab = 'perf' | 'func' | 'kvv' | 'accept' | 'report' | 'history';
+type Running = 'perf' | 'func' | 'kvv' | 'accept' | 'all' | null;
 
 export default function App() {
   const [cfg, setCfg] = useState<EndpointConfig>(() => loadConfig());
@@ -59,10 +73,16 @@ export default function App() {
   const [perfParams, setPerfParams] = useState<PerfParams>(() => loadPerfParams());
   const [funcParams, setFuncParams] = useState<FuncParams>(() => loadFuncParams());
   const [kvvParams, setKvvParams] = useState<KvvParams>(() => loadKvvParams());
+  const [accParams, setAccParams] = useState<AccParams>(() => loadAccParams());
+  const [accuracyRows, setAccuracyRows] = useState<AccuracyRow[]>(() => loadAccuracyRows());
+  const [accuracyTolerance, setAccuracyTolerance] = useState<number>(() => loadAccuracyTolerance());
+  const [standard, setStandard] = useState<ScoreStandard>(() => loadStandard());
   const [selectedSuites, setSelectedSuites] = useState<string[]>(() => PERF_SUITES.map((s) => s.id));
   const [selectedCases, setSelectedCases] = useState<string[]>(() => FUNC_CASES.map((c) => c.id));
   const [selectedKvv, setSelectedKvv] = useState<string[]>(() => KVV_SUITES.map((s) => s.id));
+  const [selectedAcc, setSelectedAcc] = useState<string[]>(() => ACC_SUITES.map((s) => s.id));
   const [kvvResults, setKvvResults] = useState<KvvSuiteResult[]>([]);
+  const [accResults, setAccResults] = useState<AccSuiteResult[]>([]);
   const [tab, setTab] = useState<Tab>('perf');
   const [running, setRunning] = useState<Running>(null);
   const [progress, setProgress] = useState({ done: 0, total: 0, label: '' });
@@ -96,13 +116,32 @@ export default function App() {
   useEffect(() => {
     saveKvvParams(kvvParams);
   }, [kvvParams]);
+  useEffect(() => {
+    saveAccParams(accParams);
+  }, [accParams]);
+  useEffect(() => {
+    saveAccuracyRows(accuracyRows);
+  }, [accuracyRows]);
+  useEffect(() => {
+    saveAccuracyTolerance(accuracyTolerance);
+  }, [accuracyTolerance]);
+  useEffect(() => {
+    saveStandard(standard);
+  }, [standard]);
 
-  const validate = useCallback((): string | null => {
+  /** 只校验接口地址（拉模型列表用，不需要模型 ID） */
+  const validateUrl = useCallback((): string | null => {
     if (!cfg.baseUrl.trim()) return '请先填写接口地址';
     if (!/^https?:\/\//i.test(cfg.baseUrl.trim())) return '接口地址需要以 http:// 或 https:// 开头';
-    if (!cfg.model.trim()) return '请先填写模型 ID';
     return null;
   }, [cfg]);
+
+  const validate = useCallback((): string | null => {
+    const urlErr = validateUrl();
+    if (urlErr) return urlErr;
+    if (!cfg.model.trim()) return '请先填写模型 ID（可点右侧刷新按钮从接口拉取）';
+    return null;
+  }, [cfg, validateUrl]);
 
   const testConnection = useCallback(async () => {
     const err = validate();
@@ -128,7 +167,8 @@ export default function App() {
   }, [cfg, log, validate]);
 
   const fetchModels = useCallback(async () => {
-    const err = validate();
+    // 拉模型列表只需要接口地址有效，不要求先填模型 ID
+    const err = validateUrl();
     if (err) {
       setConn({ status: 'error', message: err });
       return;
@@ -139,12 +179,18 @@ export default function App() {
     if (r.ok) {
       setModels(r.models);
       log(`已获取 ${r.models.length} 个模型`, r.models.length ? 'success' : 'warn');
-      if (!r.models.length) setConn({ status: 'error', message: '接口返回的模型列表为空' });
+      if (!r.models.length) {
+        setConn({ status: 'error', message: '接口返回的模型列表为空' });
+      } else if (!cfg.model.trim() || !r.models.includes(cfg.model)) {
+        // 模型 ID 为空（或当前值不在列表中）时，自动填入首个可选模型
+        setCfg((prev) => ({ ...prev, model: r.models[0] }));
+        log(`已自动选择模型：${r.models[0]}`, 'info');
+      }
     } else {
       log(`获取模型列表失败：${r.error}`, 'error');
       setConn({ status: 'error', message: `获取模型列表失败：${r.error}` });
     }
-  }, [cfg, log, validate]);
+  }, [cfg, log, validateUrl]);
 
   const stop = useCallback(() => {
     abortRef.current?.abort();
@@ -167,9 +213,10 @@ export default function App() {
       let suites: PerfSuiteResult[] = [];
       let fResults: FuncResult[] = [];
       let kResults: KvvSuiteResult[] = [];
+      let aResults: AccSuiteResult[] = [];
 
       try {
-        if (kind !== 'func' && kind !== 'kvv') {
+        if (kind !== 'func' && kind !== 'kvv' && kind !== 'accept') {
           const total = totalEstimatedRequests(perfParams, selectedSuites);
           let done = 0;
           setRecords([]);
@@ -189,7 +236,7 @@ export default function App() {
           });
         }
 
-        if (kind !== 'perf' && kind !== 'kvv') {
+        if (kind !== 'perf' && kind !== 'kvv' && kind !== 'accept') {
           const cases = FUNC_CASES.filter((c) => selectedCases.includes(c.id));
           setFuncResults([]);
           setProgress({ done: 0, total: cases.length, label: '准备中' });
@@ -234,6 +281,34 @@ export default function App() {
           );
         }
 
+        // 供应商接入验收：单独运行，或作为完整评测的收尾环节
+        if (kind === 'accept' || kind === 'all') {
+          const defs = ACC_SUITES.filter((s) => selectedAcc.includes(s.id));
+          const total = defs.reduce((a, s) => a + s.estimate(accParams), 0);
+          let done = 0;
+          setAccResults([]);
+          setProgress({ done: 0, total, label: '接入验收准备中' });
+          log(`开始供应商接入验收，共 ${defs.length} 个套件，预计 ${total} 个请求`);
+          const acc: AccSuiteResult[] = [];
+          aResults = await runAccSuites(
+            selectedAcc,
+            {
+              cfg,
+              params: accParams,
+              signal: ac.signal,
+              log,
+              onCheck: (_suiteId, c) => {
+                done += 1;
+                setProgress({ done, total, label: c.name });
+              },
+            },
+            (s) => {
+              acc.push(s);
+              setAccResults([...acc]);
+            },
+          );
+        }
+
         const rep = buildReport({
           cfg,
           perfParams,
@@ -242,6 +317,11 @@ export default function App() {
           funcResults: fResults,
           kvvParams,
           kvvSuites: kResults,
+          accParams,
+          accSuites: aResults,
+          accuracyRows,
+          accuracyTolerancePct: accuracyTolerance,
+          standard,
           durationMs: Date.now() - startedAt,
         });
         setReport(rep);
@@ -252,8 +332,11 @@ export default function App() {
         const kvvNote = rep.kvv?.suites.length
           ? `，KVV 预检 ${kvvGate(rep.kvv.suites).passed ? '通过' : '未通过'}`
           : '';
+        const accNote = rep.acceptance?.suites.length
+          ? `，接入验收 ${accGate(rep.acceptance.suites).passed ? '通过' : '未通过'}`
+          : '';
         log(
-          `评测完成：综合 ${rep.score.total} 分（${rep.score.grade}），性能 ${rep.score.perfScore}，功能 ${rep.score.funcScore}${kvvNote}`,
+          `评测完成：综合 ${rep.score.total} 分（${rep.score.grade}），性能 ${rep.score.perfScore}，功能 ${rep.score.funcScore}${kvvNote}${accNote}（标准 ${rep.standardVersion}）`,
           'success',
         );
       } catch (e) {
@@ -264,14 +347,19 @@ export default function App() {
       }
     },
     [
+      accParams,
+      accuracyRows,
+      accuracyTolerance,
       cfg,
       funcParams,
       kvvParams,
       log,
       perfParams,
+      selectedAcc,
       selectedCases,
       selectedKvv,
       selectedSuites,
+      standard,
       validate,
     ],
   );
@@ -280,6 +368,7 @@ export default function App() {
     { id: 'perf', label: '性能测试', icon: Activity },
     { id: 'func', label: '功能测试', icon: CheckSquare },
     { id: 'kvv', label: 'KVV 预检', icon: ShieldCheck },
+    { id: 'accept', label: '接入验收', icon: ClipboardCheck },
     { id: 'report', label: '评测报告', icon: FileBarChart2 },
     { id: 'history', label: '历史记录', icon: History },
   ];
@@ -317,6 +406,9 @@ export default function App() {
           onFetchModels={fetchModels}
           fetchingModels={fetchingModels}
           disabled={running !== null}
+          standard={standard}
+          onStandard={setStandard}
+          onResetStandard={resetStandard}
         />
       </aside>
 
@@ -416,10 +508,27 @@ export default function App() {
                 onParams={setKvvParams}
                 selected={selectedKvv}
                 onSelected={setSelectedKvv}
-                running={running !== null && running !== 'perf' && running !== 'func'}
+                running={running !== null && running !== 'perf' && running !== 'func' && running !== 'accept'}
                 progress={progress}
                 suites={kvvResults}
                 onRun={() => execute('kvv')}
+                onStop={stop}
+              />
+            )}
+            {tab === 'accept' && (
+              <AcceptanceTab
+                params={accParams}
+                onParams={setAccParams}
+                selected={selectedAcc}
+                onSelected={setSelectedAcc}
+                running={running !== null && running !== 'perf' && running !== 'func' && running !== 'kvv'}
+                progress={progress}
+                suites={accResults}
+                accuracyRows={accuracyRows}
+                onAccuracyRows={setAccuracyRows}
+                tolerancePct={accuracyTolerance}
+                onTolerancePct={setAccuracyTolerance}
+                onRun={() => execute('accept')}
                 onStop={stop}
               />
             )}

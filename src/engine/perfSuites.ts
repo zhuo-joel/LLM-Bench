@@ -772,7 +772,9 @@ export function buildLongContext(targetTokens: number): string {
   const parts: string[] = [];
   let tokens = 0;
   let i = 0;
-  while (tokens < targetTokens - 80 && i < 4000) {
+  // 上限按目标长度估算（每段约 30~45 tokens），留出余量，支持到 1M+ tokens
+  const maxParts = Math.min(60000, Math.ceil(targetTokens / 25) + 100);
+  while (tokens < targetTokens - 80 && i < maxParts) {
     const p = `第 ${i + 1} 段：${FILLER[i % FILLER.length]}`;
     parts.push(p);
     tokens += estimateTokens(p) + 2;
@@ -1403,6 +1405,162 @@ const stability: PerfSuiteDef = {
   },
 };
 
+/**
+ * 上下文×并发探测：覆盖 128K / 256K / 512K / 1M 上下文阶梯，
+ * 并发不设固定上限——从起始并发逐级加倍加压，直到成功率或 P95 突破达标线，
+ * 探测出每个上下文长度可支撑的最大并发（安全上限仅用于防失控）。
+ */
+const ctxCapacity: PerfSuiteDef = {
+  id: 'ctx-capacity',
+  name: '上下文×并发探测',
+  desc: '覆盖 128K/256K/512K/1M 上下文阶梯，从起始并发逐级加倍加压（无预设并发上限，仅有防失控安全上限），探测每个上下文长度在达标线内可支撑的最大并发及对应 RPM/TPM。',
+  estimate: (p) => {
+    const start = Math.max(1, p.ctxProbeStartConcurrency);
+    const max = Math.max(start, p.ctxProbeMaxConcurrency);
+    const levels = Math.floor(Math.log2(max / start)) + 1;
+    return p.ctxProbeLengths.length * Math.max(1, levels) * p.ctxProbeRequestsPerLevel;
+  },
+  async run(ctx) {
+    const startedAt = Date.now();
+    const records: RequestRecord[] = [];
+    const rows: (string | number)[][] = [];
+    const notes: string[] = [];
+    const p = ctx.params;
+
+    // 复用上下文探测结论：超过实测上限的长度直接跳过，避免浪费额度
+    const probe = ctx.prior?.find((s) => s.id === 'context-probe')?.probe;
+    const probeLimit = probe && probe.maxOkTokens > 0 ? probe.maxOkTokens : null;
+
+    let peakTpm = 0;
+    let peakTpmLabel = '';
+    const perLength: { label: string; maxOk: number }[] = [];
+
+    for (const len of p.ctxProbeLengths) {
+      if (ctx.signal.aborted) break;
+      const lenLabel = len >= 1024 * 1024 ? `${(len / 1048576).toFixed(len % 1048576 ? 2 : 0)}M` : `${Math.round(len / 1024)}K`;
+
+      if (probeLimit && len > probeLimit) {
+        notes.push(`长度 ≈${lenLabel} 超过上下文探测实测上限（${fmtRate(probeLimit)} tokens），跳过该阶梯。`);
+        rows.push([`≈${lenLabel}`, '—', '跳过', '—', '—', '—', '超过实测上下文上限']);
+        perLength.push({ label: lenLabel, maxOk: 0 });
+        continue;
+      }
+
+      ctx.log(`上下文×并发探测：构造约 ${lenLabel} tokens 的材料…`);
+      const context = buildLongContext(len);
+      const messages: ChatMessage[] = [
+        {
+          role: 'user',
+          content: `以下是一段材料：\n\n${context}\n\n请找出文中出现的订单编号，只输出编号本身，不要输出其他内容。`,
+        },
+      ];
+
+      let level = Math.max(1, p.ctxProbeStartConcurrency);
+      const maxLevel = Math.max(level, p.ctxProbeMaxConcurrency);
+      let lastOk = 0;
+      let lastRpm = 0;
+      let lastTpm = 0;
+      let actualTokens: number | string = '—';
+      let failReason = '';
+
+      while (level <= maxLevel && !ctx.signal.aborted) {
+        const levelRecords: RequestRecord[] = [];
+        const wallStart = performance.now();
+        await runPool(p.ctxProbeRequestsPerLevel, level, ctx.signal, async (i) => {
+          const rec = await oneRequest(ctx, {
+            suiteId: 'ctx-capacity',
+            label: `≈${lenLabel}·并发${level}`,
+            concurrency: level,
+            index: i,
+            messages,
+            maxTokens: 64,
+            temperature: 0,
+          });
+          records.push(rec);
+          levelRecords.push(rec);
+        });
+        const wallMs = performance.now() - wallStart;
+        const s = buildStats(levelRecords, (r) => r.totalMs);
+        const tp = throughputOf(levelRecords, wallMs);
+        const firstOk = levelRecords.find((r) => r.ok);
+        if (firstOk) actualTokens = firstOk.promptTokens;
+
+        const pass = s.successRate >= p.ctxProbeMinSuccess && s.p95 <= p.ctxProbeSlaMs;
+        ctx.log(
+          `≈${lenLabel} · 并发 ${level}：成功率 ${s.successRate.toFixed(0)}%，P95 ${fmtMs(s.p95)} → ${pass ? '达标' : '不达标'}`,
+          pass ? 'info' : 'warn',
+        );
+
+        if (pass) {
+          lastOk = level;
+          lastRpm = tp.rpm;
+          lastTpm = tp.tpm;
+          level *= 2;
+        } else {
+          failReason =
+            s.successRate < p.ctxProbeMinSuccess
+              ? `成功率 ${s.successRate.toFixed(1)}% < ${p.ctxProbeMinSuccess}%`
+              : `P95 ${fmtMs(s.p95)} 超过达标线 ${fmtMs(p.ctxProbeSlaMs)}`;
+          break;
+        }
+      }
+
+      if (lastTpm > peakTpm) {
+        peakTpm = lastTpm;
+        peakTpmLabel = `≈${lenLabel} · 并发 ${lastOk}`;
+      }
+      rows.push([
+        `≈${lenLabel}`,
+        actualTokens,
+        lastOk || '不达标',
+        lastOk ? Math.round(lastRpm) : '—',
+        lastOk ? fmtRate(lastTpm) : '—',
+        lastOk ? fmtMs(Math.max(...records.filter((r) => r.concurrency === lastOk && r.label.startsWith(`≈${lenLabel}`)).map((r) => r.totalMs), 0)) : '—',
+        failReason || (lastOk >= maxLevel ? '达到安全上限' : ''),
+      ]);
+      perLength.push({ label: lenLabel, maxOk: lastOk });
+      if (lastOk >= maxLevel && !failReason) {
+        notes.push(`长度 ≈${lenLabel} 在安全上限 ${maxLevel} 并发下仍达标，实际并发容量可能更高，可调高安全上限继续探测。`);
+      }
+    }
+
+    const table: PerfTable = {
+      title: '各上下文长度探测结果',
+      columns: ['目标上下文', '实测 tokens', '最大可用并发', 'RPM', 'TPM', '单请求最大耗时', '受限原因'],
+      rows,
+    };
+    const minOk = perLength.length ? Math.min(...perLength.map((x) => x.maxOk)) : 0;
+    const kpis = [
+      {
+        label: '全局峰值 TPM',
+        value: fmtRate(peakTpm),
+        sub: peakTpmLabel || undefined,
+      },
+      {
+        label: '最短板的可用并发',
+        value: minOk > 0 ? String(minOk) : '不达标',
+      },
+    ];
+    const charts = [
+      {
+        title: '各上下文长度可支撑的最大并发',
+        unit: '并发',
+        categories: perLength.map((x) => x.label),
+        series: [{ name: '最大可用并发', values: perLength.map((x) => x.maxOk) }],
+      },
+    ];
+    const errs = errorBreakdown(records);
+    if (errs.length) {
+      notes.push(`错误分布：${errs.map((e) => `${e.label} × ${e.count}`).join('，')}。`);
+    }
+    notes.push(
+      '达标线：成功率 ≥ ' +
+        `${p.ctxProbeMinSuccess}% 且 P95 ≤ ${fmtMs(p.ctxProbeSlaMs)}；并发从 ${p.ctxProbeStartConcurrency} 起逐级加倍，未预设上限（安全上限 ${p.ctxProbeMaxConcurrency}）。超长上下文探测 token 消耗很大，请留意额度。`,
+    );
+    return finish(this, records, startedAt, { table, kpis, charts, notes });
+  },
+};
+
 export const PERF_SUITES: PerfSuiteDef[] = [
   baseline,
   concurrency,
@@ -1410,6 +1568,7 @@ export const PERF_SUITES: PerfSuiteDef[] = [
   longOutput,
   longContext,
   contextProbe,
+  ctxCapacity,
   longTask,
   stability,
 ];

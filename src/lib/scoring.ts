@@ -1,29 +1,32 @@
 // 评分与结论生成
+// 评分阈值、权重与评级线全部来自 lib/standard.ts（统一评分标准），此处只做计算。
 
 import { errorBreakdown, fmtMs, fmtNum, fmtPct, fmtRate } from './stats';
 import type { Finding, FuncResult, PerfSuiteResult, ScoreBreakdown } from '../types';
 import { kvvGate } from '../kvv/suites';
 import type { KvvSuiteResult } from '../kvv/suites';
-
-type Threshold = [number, number];
+import { accGate } from '../acceptance/suites';
+import type { AccSuiteResult } from '../acceptance/suites';
+import { DEFAULT_STANDARD } from './standard';
+import type { HigherRule, LowerRule, ScoreStandard } from './standard';
 
 /** 越低越好（如延迟） */
-function scoreLower(v: number, table: Threshold[], fallback: number): number {
-  for (const [limit, s] of table) if (v <= limit) return s;
-  return fallback;
+function scoreLower(v: number, rule: LowerRule): number {
+  for (const [limit, s] of rule.table) if (v <= limit) return s;
+  return rule.fallback;
 }
 
 /** 越高越好（如吞吐、成功率） */
-function scoreHigher(v: number, table: Threshold[], fallback: number): number {
-  for (const [limit, s] of table) if (v >= limit) return s;
-  return fallback;
+function scoreHigher(v: number, rule: HigherRule): number {
+  for (const [limit, s] of rule.table) if (v >= limit) return s;
+  return rule.fallback;
 }
 
-export function gradeOf(total: number): ScoreBreakdown['grade'] {
-  if (total >= 90) return 'S';
-  if (total >= 80) return 'A';
-  if (total >= 70) return 'B';
-  if (total >= 60) return 'C';
+export function gradeOf(total: number, standard: ScoreStandard = DEFAULT_STANDARD): ScoreBreakdown['grade'] {
+  if (total >= standard.gradeLines.S) return 'S';
+  if (total >= standard.gradeLines.A) return 'A';
+  if (total >= standard.gradeLines.B) return 'B';
+  if (total >= standard.gradeLines.C) return 'C';
   return 'D';
 }
 
@@ -34,7 +37,11 @@ export function funcScoreOf(results: FuncResult[]): number {
   return totalWeight ? (got / totalWeight) * 100 : 0;
 }
 
-export function computeScore(suites: PerfSuiteResult[], funcResults: FuncResult[]): ScoreBreakdown {
+export function computeScore(
+  suites: PerfSuiteResult[],
+  funcResults: FuncResult[],
+  standard: ScoreStandard = DEFAULT_STANDARD,
+): ScoreBreakdown {
   const parts: ScoreBreakdown['perfParts'] = [];
   const base = suites.find((s) => s.id === 'baseline');
   const conc = suites.find((s) => s.id === 'concurrency');
@@ -46,8 +53,8 @@ export function computeScore(suites: PerfSuiteResult[], funcResults: FuncResult[
     const v = base.ttft.p50;
     parts.push({
       label: '首 token 延迟',
-      weight: 30,
-      score: scoreLower(v, [[300, 100], [600, 88], [1200, 74], [2500, 55], [5000, 35]], 20),
+      weight: standard.ttft.weight,
+      score: scoreLower(v, standard.ttft.rule),
       value: `P50 ${fmtMs(v)}`,
     });
   }
@@ -57,8 +64,8 @@ export function computeScore(suites: PerfSuiteResult[], funcResults: FuncResult[
     const v = tpsSource.tps.mean;
     parts.push({
       label: '解码吞吐',
-      weight: 25,
-      score: scoreHigher(v, [[60, 100], [40, 88], [25, 74], [12, 55], [6, 35]], 20),
+      weight: standard.tps.weight,
+      score: scoreHigher(v, standard.tps.rule),
       value: `${fmtNum(v)} tok/s`,
     });
   }
@@ -66,12 +73,12 @@ export function computeScore(suites: PerfSuiteResult[], funcResults: FuncResult[
   if (conc && conc.total.count > 0) {
     const sr = conc.total.successRate;
     const p95 = conc.total.p95;
-    const s1 = scoreHigher(sr, [[99.5, 100], [97, 88], [92, 72], [80, 50]], 25);
-    const s2 = scoreLower(p95, [[3000, 100], [6000, 88], [12000, 72], [25000, 50]], 25);
+    const s1 = scoreHigher(sr, standard.concurrency.success);
+    const s2 = scoreLower(p95, standard.concurrency.p95);
     parts.push({
       label: '并发表现',
-      weight: 25,
-      score: Math.round(s1 * 0.6 + s2 * 0.4),
+      weight: standard.concurrency.weight,
+      score: Math.round(s1 * standard.concurrency.mix[0] + s2 * standard.concurrency.mix[1]),
       value: `成功率 ${fmtPct(sr, 0)} · P95 ${fmtMs(p95)}`,
     });
   }
@@ -84,11 +91,11 @@ export function computeScore(suites: PerfSuiteResult[], funcResults: FuncResult[
     const reach =
       c.profiles.reduce((a, pr) => a + Math.min(1, pr.maxOkConcurrency / tested), 0) / c.profiles.length;
     const s1 = Math.round(reach * 100);
-    const s2 = scoreHigher(c.peakTpm, [[300000, 100], [120000, 88], [60000, 74], [20000, 55], [5000, 35]], 20);
+    const s2 = scoreHigher(c.peakTpm, standard.capacity.tpm);
     parts.push({
       label: '并发容量',
-      weight: 15,
-      score: Math.round(s1 * 0.6 + s2 * 0.4),
+      weight: standard.capacity.weight,
+      score: Math.round(s1 * standard.capacity.mix[0] + s2 * standard.capacity.mix[1]),
       value: `最低可用并发 ${c.minOkConcurrency || '不达标'} · 峰值 ${fmtRate(c.peakTpm)} TPM`,
     });
   }
@@ -97,8 +104,8 @@ export function computeScore(suites: PerfSuiteResult[], funcResults: FuncResult[
     const sr = stab.total.successRate;
     parts.push({
       label: '长时间稳定性',
-      weight: 10,
-      score: scoreHigher(sr, [[99.5, 100], [97, 85], [90, 65], [80, 45]], 25),
+      weight: standard.stability.weight,
+      score: scoreHigher(sr, standard.stability.rule),
       value: `成功率 ${fmtPct(sr, 0)}`,
     });
   }
@@ -107,8 +114,8 @@ export function computeScore(suites: PerfSuiteResult[], funcResults: FuncResult[
     const sr = ctx.total.successRate;
     parts.push({
       label: '长上下文',
-      weight: 10,
-      score: scoreHigher(sr, [[100, 100], [99, 88], [90, 70]], 40),
+      weight: standard.longContext.weight,
+      score: scoreHigher(sr, standard.longContext.rule),
       value: `成功率 ${fmtPct(sr, 0)}`,
     });
   }
@@ -118,8 +125,8 @@ export function computeScore(suites: PerfSuiteResult[], funcResults: FuncResult[
     const v = probeSuite.probe.maxOkTokens;
     parts.push({
       label: '上下文窗口',
-      weight: 10,
-      score: scoreHigher(v, [[200000, 100], [128000, 92], [64000, 80], [32000, 65], [16000, 48]], 30),
+      weight: standard.contextProbe.weight,
+      score: scoreHigher(v, standard.contextProbe.rule),
       value: `约 ${fmtRate(v)} tokens`,
     });
   }
@@ -128,22 +135,26 @@ export function computeScore(suites: PerfSuiteResult[], funcResults: FuncResult[
   if (lt?.longTask && (lt.longTask.inputMaxTokens > 0 || lt.longTask.outputTokens > 0)) {
     const t = lt.longTask;
     const s1 = t.inputAllOk ? 100 : 60;
-    const s2 = scoreLower(t.outputDecayPct, [[5, 100], [15, 88], [30, 70], [50, 50]], 30);
-    const s3 = t.outputTps > 0 ? scoreHigher(t.outputTps, [[40, 100], [25, 85], [12, 65], [6, 45]], 25) : 60;
+    const s2 = scoreLower(t.outputDecayPct, standard.longTask.decay);
+    const s3 = t.outputTps > 0 ? scoreHigher(t.outputTps, standard.longTask.tps) : standard.longTask.tpsFallback;
     parts.push({
       label: '超长任务',
-      weight: 10,
-      score: Math.round(s1 * 0.3 + s2 * 0.35 + s3 * 0.35),
+      weight: standard.longTask.weight,
+      score: Math.round(
+        s1 * standard.longTask.mix[0] + s2 * standard.longTask.mix[1] + s3 * standard.longTask.mix[2],
+      ),
       value: `预填充 ${fmtNum(t.inputPrefillTps)} tok/s · 长输出 ${fmtNum(t.outputTps)} tok/s`,
     });
   }
 
-  const wSum = parts.reduce((a, p) => a + p.weight, 0);  const perfScore = wSum ? parts.reduce((a, p) => a + p.score * p.weight, 0) / wSum : 0;
+  const wSum = parts.reduce((a, p) => a + p.weight, 0);
+  const perfScore = wSum ? parts.reduce((a, p) => a + p.score * p.weight, 0) / wSum : 0;
   const funcScore = funcResults.length ? funcScoreOf(funcResults) : 0;
 
   let total: number;
-  if (parts.length && funcResults.length) total = perfScore * 0.45 + funcScore * 0.55;
-  else if (parts.length) total = perfScore;
+  if (parts.length && funcResults.length) {
+    total = perfScore * standard.blend.perf + funcScore * standard.blend.func;
+  } else if (parts.length) total = perfScore;
   else total = funcScore;
 
   total = Math.round(total * 10) / 10;
@@ -151,7 +162,7 @@ export function computeScore(suites: PerfSuiteResult[], funcResults: FuncResult[
     perfScore: Math.round(perfScore * 10) / 10,
     funcScore: Math.round(funcScore * 10) / 10,
     total,
-    grade: gradeOf(total),
+    grade: gradeOf(total, standard),
     perfParts: parts,
   };
 }
@@ -161,6 +172,7 @@ export function buildFindings(
   funcResults: FuncResult[],
   score: ScoreBreakdown,
   kvvSuites: KvvSuiteResult[] = [],
+  accSuites: AccSuiteResult[] = [],
 ): Finding[] {
   const out: Finding[] = [];
   const allRecords = suites.flatMap((s) => s.records);
@@ -460,6 +472,30 @@ export function buildFindings(
         level: 'info',
         title: `${t.blocked} 项被外部依赖阻塞`,
         detail: 'BLOCKED 表示数据、权限或环境阻止了运行，不等于通过，也不应计入能力得分。',
+      });
+    }
+  }
+
+  // 供应商接入验收：协议/契约层的准入结论
+  if (accSuites.length) {
+    const gate = accGate(accSuites);
+    const t = gate.totals;
+    out.push({
+      level: gate.passed ? 'good' : 'bad',
+      title: gate.passed
+        ? `接入验收通过（${t.pass} 项自动断言）`
+        : `接入验收未通过（失败 ${t.fail} · 基础设施错误 ${t.infra_error}）`,
+      detail: gate.passed
+        ? `${gate.reason}。接口在鉴权、错误格式、结构化输出、工具调用、usage 结构、多轮、思考开关等协议项上满足统一验收标准。${t.manual ? `仍有 ${t.manual} 项供应商策略待人工确认。` : ''}`
+        : `${gate.reason}。请先修复失败项或排查环境后重跑验收，再进入能力评分对比。`,
+    });
+    for (const s of accSuites) {
+      if (!s.counts.fail) continue;
+      const failed = s.checks.filter((c) => c.status === 'fail').slice(0, 3);
+      out.push({
+        level: 'warn',
+        title: `${s.name}：${s.counts.fail} 项验收断言失败`,
+        detail: `${failed.map((c) => c.name).join('；')}${s.counts.fail > failed.length ? ` 等共 ${s.counts.fail} 项` : ''}。详见报告中的验收明细。`,
       });
     }
   }

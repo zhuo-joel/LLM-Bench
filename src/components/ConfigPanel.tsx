@@ -1,19 +1,25 @@
 // 左侧：被测模型端点配置
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Download,
   Eye,
   EyeOff,
   Loader2,
   Plug,
   RefreshCw,
+  RotateCcw,
+  Upload,
   AlertCircle,
 } from 'lucide-react';
 import { Button, Field, inputCls, Toggle } from './ui';
 import { PRESETS } from '../lib/storage';
+import { downloadFile } from '../lib/exportReport';
+import { exportStandard, importStandard } from '../lib/standard';
+import type { ScoreStandard } from '../lib/standard';
 import type { EndpointConfig } from '../types';
 
 export interface ConnState {
@@ -33,6 +39,9 @@ export function ConfigPanel({
   onFetchModels,
   fetchingModels,
   disabled,
+  standard,
+  onStandard,
+  onResetStandard,
 }: {
   cfg: EndpointConfig;
   onChange: (next: EndpointConfig) => void;
@@ -44,9 +53,16 @@ export function ConfigPanel({
   onFetchModels: () => void;
   fetchingModels: boolean;
   disabled: boolean;
+  standard: ScoreStandard;
+  onStandard: (s: ScoreStandard) => void;
+  onResetStandard: () => ScoreStandard;
 }) {
   const [showKey, setShowKey] = useState(false);
   const [openAdv, setOpenAdv] = useState(false);
+  const [openStd, setOpenStd] = useState(false);
+  const [stdMsg, setStdMsg] = useState('');
+  const [openModels, setOpenModels] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   const set = <K extends keyof EndpointConfig>(key: K, value: EndpointConfig[K]) =>
     onChange({ ...cfg, [key]: value });
 
@@ -115,19 +131,48 @@ export function ConfigPanel({
 
         <Field label="模型 ID">
           <div className="flex gap-1.5">
-            <input
-              className={inputCls}
-              list="model-options"
-              value={cfg.model}
-              disabled={disabled}
-              placeholder="gpt-4o-mini"
-              onChange={(e) => set('model', e.target.value)}
-            />
-            <datalist id="model-options">
-              {models.map((m) => (
-                <option key={m} value={m} />
-              ))}
-            </datalist>
+            <div className="relative min-w-0 flex-1">
+              <input
+                className={`${inputCls} ${models.length ? 'pr-8' : ''}`}
+                value={cfg.model}
+                disabled={disabled}
+                placeholder="gpt-4o-mini"
+                onChange={(e) => set('model', e.target.value)}
+              />
+              {models.length > 0 && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => setOpenModels((v) => !v)}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  title="选择已获取的模型"
+                >
+                  <ChevronDown className={`h-4 w-4 transition-transform ${openModels ? 'rotate-180' : ''}`} />
+                </button>
+              )}
+              {openModels && models.length > 0 && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setOpenModels(false)} />
+                  <div className="absolute inset-x-0 top-full z-50 mt-1 max-h-56 overflow-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+                    {models.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => {
+                          set('model', m);
+                          setOpenModels(false);
+                        }}
+                        className={`block w-full px-3 py-1.5 text-left text-xs cursor-pointer hover:bg-indigo-50 ${
+                          m === cfg.model ? 'bg-indigo-50 font-medium text-indigo-700' : 'text-slate-700'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
             <Button
               variant="secondary"
               size="sm"
@@ -248,6 +293,31 @@ export function ConfigPanel({
               hint="使用 max_completion_tokens，且不传 temperature（适配 o1 / gpt-5 等）"
             />
 
+            <Field
+              label="思考参数风格（thinkingStyle）"
+              hint="统一思考开关的协议层：standard=reasoning_effort，kimi=私有 thinking 对象，template_kwargs=chat_template_kwargs"
+            >
+              <select
+                className={inputCls}
+                disabled={disabled}
+                value={cfg.thinkingStyle}
+                onChange={(e) => set('thinkingStyle', e.target.value as EndpointConfig['thinkingStyle'])}
+              >
+                <option value="none">不传思考参数（默认）</option>
+                <option value="standard">standard（reasoning_effort）</option>
+                <option value="kimi">kimi（私有 thinking 对象）</option>
+                <option value="template_kwargs">template_kwargs（chat_template_kwargs）</option>
+              </select>
+            </Field>
+            {cfg.thinkingStyle !== 'none' && (
+              <Toggle
+                checked={cfg.thinkingDefault}
+                onChange={(v) => set('thinkingDefault', v)}
+                label="默认开启思考（thinking on）"
+                hint="关闭则所有请求默认按 thinking off 发送；验收套件会分别探测两种状态"
+              />
+            )}
+
             <Field label="额外请求头（JSON）" hint='例如 {"HTTP-Referer":"https://example.com"}'>
               <textarea
                 className={`${inputCls} h-16 font-mono text-xs`}
@@ -279,6 +349,73 @@ export function ConfigPanel({
               label="在本机记住 API Key"
               hint="仅保存在当前浏览器 localStorage，不会上传"
             />
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setOpenStd((v) => !v)}
+          className="flex w-full items-center gap-1 pt-2 text-xs font-medium text-slate-500 hover:text-slate-700 cursor-pointer"
+        >
+          {openStd ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+          评分标准（统一口径）
+        </button>
+
+        {openStd && (
+          <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+            <div className="text-[11px] leading-4 text-slate-500">
+              当前标准版本 <span className="font-mono text-slate-700">{standard.version}</span>。
+              评分阈值、权重与评级线全部来自该配置；团队间共享同一文件即可保证口径一致、报告可横向对比。
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  downloadFile(
+                    `llm-bench-standard-${standard.version.replace(/[^\w.-]+/g, '_')}.json`,
+                    exportStandard(standard),
+                    'application/json',
+                  );
+                }}
+              >
+                <Download className="h-3.5 w-3.5" /> 导出标准
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => fileRef.current?.click()}>
+                <Upload className="h-3.5 w-3.5" /> 导入标准
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  onStandard(onResetStandard());
+                  setStdMsg('已恢复默认评分标准');
+                }}
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> 恢复默认
+              </Button>
+            </div>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (!f) return;
+                f.text().then((text) => {
+                  const s = importStandard(text);
+                  if (s) {
+                    onStandard(s);
+                    setStdMsg(`已导入标准 ${s.version}`);
+                  } else {
+                    setStdMsg('导入失败：文件不是合法的评分标准配置');
+                  }
+                });
+              }}
+            />
+            {stdMsg && <div className="text-[11px] text-indigo-600">{stdMsg}</div>}
           </div>
         )}
       </div>

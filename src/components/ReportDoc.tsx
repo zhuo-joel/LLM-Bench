@@ -4,6 +4,8 @@ import { errorBreakdown, fmtDuration, fmtMs, fmtNum, fmtPct, fmtTime } from '../
 import type { FuncResult, PerfSuiteResult, Report } from '../types';
 import { kvvGate } from '../kvv/suites';
 import type { KvvStatus } from '../kvv/suites';
+import { accGate, accuracyVerdict } from '../acceptance/suites';
+import type { AccStatus } from '../acceptance/suites';
 import { KVV_OFFICIAL_BASELINES, KVV_REPO_URL } from '../kvv/data';
 import { BarGroup, Histogram, HBars, LineChart, ScoreDonut } from './Charts';
 
@@ -487,6 +489,177 @@ function kvvTagClass(status: KvvStatus): string {
   return 'partial';
 }
 
+const ACC_STATUS_TEXT: Record<AccStatus, string> = {
+  pass: 'PASS',
+  fail: 'FAIL',
+  skip: 'SKIP',
+  manual: 'MANUAL',
+  infra_error: 'INFRA',
+};
+
+function accTagClass(status: AccStatus): string {
+  if (status === 'pass') return 'pass';
+  if (status === 'fail') return 'fail';
+  if (status === 'skip') return '';
+  return 'partial';
+}
+
+function AcceptanceSection({
+  acceptance,
+  showDetails,
+}: {
+  acceptance: NonNullable<Report['acceptance']>;
+  showDetails: boolean;
+}) {
+  const gate = accGate(acceptance.suites);
+  const t = gate.totals;
+  const verdicts = accuracyVerdict(acceptance.accuracy, acceptance.accuracyTolerancePct);
+
+  return (
+    <section className="rb-section">
+      <h2 className="rb-h2">供应商接入验收</h2>
+      <p className="rb-desc">
+        覆盖统一验收清单的能力验收部分：鉴权与安全、错误信息返回、返回内容正确性、结构化输出、
+        工具调用、usage 结构体、多轮对话、思考开关与 EOS 抑制、Cache、多模态、联网搜索、mid-system，
+        以及供应商策略人工确认项。MANUAL 不等于通过，也不阻塞判定。
+      </p>
+
+      <div className="rb-card">
+        <div
+          className="rb-kpi"
+          style={{ borderLeft: `4px solid ${gate.passed ? 'var(--rb-c1)' : 'var(--rb-c5)'}` }}
+        >
+          <div className="rb-kpi-label">验收判定</div>
+          <div className="rb-kpi-value">{gate.passed ? '验收通过' : '验收未通过'}</div>
+          <div className="rb-kpi-sub">{gate.reason}</div>
+        </div>
+        <div className="rb-kpis" style={{ marginTop: 10 }}>
+          {(['pass', 'fail', 'skip', 'manual', 'infra_error'] as AccStatus[]).map((k) => (
+            <Kpi key={k} label={ACC_STATUS_TEXT[k]} value={String(t[k])} />
+          ))}
+        </div>
+        <p className="rb-desc" style={{ marginTop: 8 }}>
+          状态语义：PASS 断言通过；FAIL 可复现的失败；SKIP 按规则不适用；MANUAL 供应商策略项需人工确认；
+          INFRA 网络或服务端错误无法判断。
+        </p>
+      </div>
+
+      <div className="rb-card">
+        <h3 className="rb-h3">各套件结果</h3>
+        <div className="rb-table-wrap">
+          <table className="rb-table">
+            <thead>
+              <tr>
+                <th>套件</th>
+                <th>清单条目</th>
+                <th>PASS</th>
+                <th>FAIL</th>
+                <th>SKIP</th>
+                <th>MANUAL</th>
+                <th>INFRA</th>
+                <th>耗时</th>
+              </tr>
+            </thead>
+            <tbody>
+              {acceptance.suites.map((s) => (
+                <tr key={s.id}>
+                  <td>{s.name}</td>
+                  <td style={{ fontSize: 11 }}>{s.requirement}</td>
+                  <td className="num">{s.counts.pass}</td>
+                  <td className="num">{s.counts.fail}</td>
+                  <td className="num">{s.counts.skip}</td>
+                  <td className="num">{s.counts.manual}</td>
+                  <td className="num">{s.counts.infra_error}</td>
+                  <td className="num">{fmtDuration(s.durationMs)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="rb-card">
+        <h3 className="rb-h3">模型效果验收（Accuracy Results）</h3>
+        <p className="rb-desc">
+          要求供应商实测结果与官方结果 ±2%~±4% 浮动视为通过；本次判定容差 ±
+          {acceptance.accuracyTolerancePct}%。
+        </p>
+        <div className="rb-table-wrap">
+          <table className="rb-table">
+            <thead>
+              <tr>
+                <th>数据集</th>
+                <th>官方结果（%）</th>
+                <th>供应商实测（%）</th>
+                <th>差值</th>
+                <th>判定</th>
+              </tr>
+            </thead>
+            <tbody>
+              {verdicts.map((v) => (
+                <tr key={v.dataset}>
+                  <td>{v.dataset}</td>
+                  <td className="num">{v.official ?? '—'}</td>
+                  <td className="num">{v.vendor ?? '—'}</td>
+                  <td className="num">{v.diff == null ? '—' : `±${v.diff}%`}</td>
+                  <td>
+                    <span className={`rb-tag ${v.pass == null ? '' : v.pass ? 'pass' : 'fail'}`}>
+                      {v.pass == null ? '待填' : v.pass ? '通过' : '超标'}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {showDetails &&
+        acceptance.suites.map((s) => (
+          <div className="rb-card" key={s.id}>
+            <h3 className="rb-h3">{s.name} · 明细</h3>
+            <p className="rb-desc">{s.desc}</p>
+            <div className="rb-table-wrap">
+              <table className="rb-table">
+                <thead>
+                  <tr>
+                    <th>状态</th>
+                    <th>用例</th>
+                    <th>期望</th>
+                    <th>实际</th>
+                    <th>说明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {s.checks.map((c) => (
+                    <tr key={c.id}>
+                      <td>
+                        <span className={`rb-tag ${accTagClass(c.status)}`}>
+                          {ACC_STATUS_TEXT[c.status]}
+                        </span>
+                      </td>
+                      <td style={{ whiteSpace: 'normal' }}>{c.name}</td>
+                      <td style={{ whiteSpace: 'normal' }}>{c.expect ?? ''}</td>
+                      <td style={{ whiteSpace: 'normal' }}>{c.got ?? ''}</td>
+                      <td style={{ whiteSpace: 'normal' }}>{clip(c.detail, 400)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {s.notes.length > 0 && (
+              <ul className="rb-notes">
+                {s.notes.map((n, i) => (
+                  <li key={i}>{n}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ))}
+    </section>
+  );
+}
+
 export function ReportDoc({ report, showDetails = true }: { report: Report; showDetails?: boolean }) {
   const { endpoint, score } = report;
   // 只跑 KVV 预检时不展示误导性的 0 分评级
@@ -598,6 +771,10 @@ export function ReportDoc({ report, showDetails = true }: { report: Report; show
         <KvvSection kvv={report.kvv} showDetails={showDetails} />
       )}
 
+      {report.acceptance && report.acceptance.suites.length > 0 && (
+        <AcceptanceSection acceptance={report.acceptance} showDetails={showDetails} />
+      )}
+
       {report.perf.suites.length > 0 && (
         <section className="rb-section">
           <h2 className="rb-h2">性能测试</h2>
@@ -616,7 +793,7 @@ export function ReportDoc({ report, showDetails = true }: { report: Report; show
       )}
 
       <div className="rb-foot">
-        由 LLM Bench v{report.appVersion} 生成 · 报告 ID {report.id} · 测试环境 {report.userAgent}
+        由 LLM Bench v{report.appVersion} 生成 · 评分标准 {report.standardVersion} · 报告 ID {report.id} · 测试环境 {report.userAgent}
       </div>
     </div>
   );

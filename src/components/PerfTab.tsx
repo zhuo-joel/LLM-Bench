@@ -345,6 +345,96 @@ export function PerfTab({
 
         <div className="mt-5 border-t border-slate-100 pt-4">
           <SectionTitle
+            title="上下文×并发探测"
+            desc="覆盖 128K/256K/512K/1M 上下文阶梯，并发不设固定上限：从起始并发逐级加倍加压，直到成功率或 P95 突破达标线，探测每个长度可支撑的最大并发"
+          />
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <Field label="上下文阶梯（tokens，逗号分隔）" hint="默认 128000,256000,512000,1024000（128K~1M）">
+              <input
+                className={inputCls}
+                disabled={running}
+                defaultValue={params.ctxProbeLengths.join(',')}
+                onBlur={(e) => {
+                  const v = parseList(e.target.value);
+                  if (v.length) set('ctxProbeLengths', v);
+                  else e.target.value = params.ctxProbeLengths.join(',');
+                }}
+              />
+            </Field>
+            <Field label="起始并发" hint="从该并发开始逐级加倍（1→2→4→8…）">
+              <input
+                className={inputCls}
+                type="number"
+                min={1}
+                max={64}
+                disabled={running}
+                value={params.ctxProbeStartConcurrency}
+                onChange={(e) =>
+                  set('ctxProbeStartConcurrency', Math.max(1, Number(e.target.value)))
+                }
+              />
+            </Field>
+            <Field
+              label="并发安全上限"
+              hint="探测不预设并发上限，此值仅防失控；触顶说明容量可能更高"
+            >
+              <input
+                className={inputCls}
+                type="number"
+                min={1}
+                max={256}
+                disabled={running}
+                value={params.ctxProbeMaxConcurrency}
+                onChange={(e) => set('ctxProbeMaxConcurrency', Math.max(1, Number(e.target.value)))}
+              />
+            </Field>
+            <Field label="每级请求数">
+              <input
+                className={inputCls}
+                type="number"
+                min={1}
+                max={20}
+                disabled={running}
+                value={params.ctxProbeRequestsPerLevel}
+                onChange={(e) =>
+                  set('ctxProbeRequestsPerLevel', Math.max(1, Number(e.target.value)))
+                }
+              />
+            </Field>
+            <Field label="达标线 P95 上限（ms）">
+              <input
+                className={inputCls}
+                type="number"
+                min={1000}
+                step={1000}
+                disabled={running}
+                value={params.ctxProbeSlaMs}
+                onChange={(e) => set('ctxProbeSlaMs', Math.max(1000, Number(e.target.value)))}
+              />
+            </Field>
+            <Field label="达标线最低成功率（%）">
+              <input
+                className={inputCls}
+                type="number"
+                min={50}
+                max={100}
+                disabled={running}
+                value={params.ctxProbeMinSuccess}
+                onChange={(e) =>
+                  set('ctxProbeMinSuccess', Math.min(100, Math.max(50, Number(e.target.value))))
+                }
+              />
+            </Field>
+          </div>
+          <p className="mt-2 text-[11px] text-amber-600">
+            ⚠️ 超长上下文探测的 token 消耗非常大：1M tokens 的输入 × 每级 {params.ctxProbeRequestsPerLevel}{' '}
+            个请求 × 最多 {Math.floor(Math.log2(Math.max(1, params.ctxProbeMaxConcurrency) / Math.max(1, params.ctxProbeStartConcurrency))) + 1}{' '}
+            级，单阶梯最高可能消耗数千万 tokens。请确认额度充足，或删减阶梯后再运行。
+          </p>
+        </div>
+
+        <div className="mt-5 border-t border-slate-100 pt-4">
+          <SectionTitle
             title="超长任务性能"
             desc="长输入看预填充吞吐，长输出看持续解码与后段衰减"
           />

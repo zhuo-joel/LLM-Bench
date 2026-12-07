@@ -6,6 +6,7 @@ import { REPORT_CSS } from './reportStyles';
 import { errorBreakdown, fmtDuration, fmtMs, fmtNum, fmtPct, fmtTime } from './stats';
 import type { FuncResult, Report } from '../types';
 import { kvvGate } from '../kvv/suites';
+import { accGate, accuracyVerdict } from '../acceptance/suites';
 import { KVV_OFFICIAL_BASELINES, KVV_REPO_URL } from '../kvv/data';
 
 function statusText(r: FuncResult): string {
@@ -36,6 +37,7 @@ export function toMarkdown(report: Report): string {
   L.push(`- **API Key**：${endpoint.maskedKey}`);
   L.push(`- **生成时间**：${fmtTime(report.createdAt)}`);
   L.push(`- **测试耗时**：${fmtDuration(report.durationMs)}`);
+  L.push(`- **评分标准版本**：${report.standardVersion}`);
   L.push(
     `- **请求参数**：温度 ${endpoint.temperature}，最大输出 ${endpoint.maxTokens} tokens，超时 ${endpoint.timeoutMs} ms，${endpoint.stream ? '流式' : '非流式'}`,
   );
@@ -111,6 +113,52 @@ export function toMarkdown(report: Report): string {
       );
     }
     L.push('', `数据来源：${KVV_REPO_URL}`, '');
+  }
+
+  if (report.acceptance?.suites.length) {
+    const acc = report.acceptance;
+    const gate = accGate(acc.suites);
+    const t = gate.totals;
+    L.push('## 供应商接入验收', '');
+    L.push(
+      `**验收判定：${gate.passed ? '通过' : '未通过'}** —— ${gate.reason}。`,
+      '',
+      `状态统计：PASS ${t.pass} · FAIL ${t.fail} · SKIP ${t.skip} · MANUAL ${t.manual} · INFRA ${t.infra_error}`,
+      '',
+      '> 状态语义：PASS 断言通过；FAIL 可复现的失败；SKIP 按规则不适用；MANUAL 供应商策略项需人工确认（不等于通过也不阻塞判定）；INFRA 网络或服务端错误无法判断。',
+      '',
+    );
+    L.push('| 套件 | 清单条目 | PASS | FAIL | SKIP | MANUAL | INFRA | 耗时 |', '| --- | --- | --- | --- | --- | --- | --- | --- |');
+    for (const s of acc.suites) {
+      L.push(
+        `| ${s.name} | ${s.requirement} | ${s.counts.pass} | ${s.counts.fail} | ${s.counts.skip} | ${s.counts.manual} | ${s.counts.infra_error} | ${fmtDuration(s.durationMs)} |`,
+      );
+    }
+    L.push('');
+    L.push('### 模型效果验收（Accuracy Results）', '');
+    L.push(`> 要求供应商实测与官方结果 ±2%~±4% 浮动视为通过；本次判定容差 ±${acc.accuracyTolerancePct}%。`, '');
+    L.push('| 数据集 | 官方结果（%） | 供应商实测（%） | 差值 | 判定 |', '| --- | --- | --- | --- | --- |');
+    for (const v of accuracyVerdict(acc.accuracy, acc.accuracyTolerancePct)) {
+      L.push(
+        `| ${v.dataset} | ${v.official ?? '—'} | ${v.vendor ?? '—'} | ${v.diff == null ? '—' : `±${v.diff}%`} | ${
+          v.pass == null ? '待填' : v.pass ? '通过' : '超标'
+        } |`,
+      );
+    }
+    L.push('');
+    for (const s of acc.suites) {
+      L.push(`### ${s.name} · 明细`, '', `> ${s.desc}`, '');
+      L.push('| 状态 | 用例 | 期望 | 实际 | 说明 |', '| --- | --- | --- | --- | --- |');
+      for (const c of s.checks) {
+        const cell = (v?: string) => (v ?? '').replace(/\|/g, '\\|').replace(/\n/g, ' ').slice(0, 300);
+        L.push(
+          `| ${c.status.toUpperCase()} | ${cell(c.name)} | ${cell(c.expect)} | ${cell(c.got)} | ${cell(c.detail)} |`,
+        );
+      }
+      L.push('');
+      for (const n of s.notes) L.push(`- ${n}`);
+      if (s.notes.length) L.push('');
+    }
   }
 
   if (report.perf.suites.length) {

@@ -1,5 +1,9 @@
 import type { EndpointConfig, FuncParams, PerfParams, Report } from '../types';
 import type { KvvParams } from '../kvv/suites';
+import { DEFAULT_ACC_PARAMS, defaultAccuracyRows } from '../acceptance/suites';
+import type { AccParams, AccuracyRow } from '../acceptance/suites';
+import { DEFAULT_STANDARD, validateStandard } from './standard';
+import type { ScoreStandard } from './standard';
 
 const PREFIX = 'llmbench.v1.';
 
@@ -27,7 +31,8 @@ function saveJSON(key: string, value: unknown): boolean {
 export const DEFAULT_CONFIG: EndpointConfig = {
   baseUrl: 'https://api.openai.com/v1',
   apiKey: '',
-  model: 'gpt-4o-mini',
+  // 默认为空：等 /models 拉取成功后展示可选模型，或用户手动填写
+  model: '',
   format: 'openai',
   timeoutMs: 120000,
   temperature: 0.2,
@@ -37,6 +42,8 @@ export const DEFAULT_CONFIG: EndpointConfig = {
   proxyUrl: 'http://127.0.0.1:8787/',
   stream: true,
   reasoningMode: false,
+  thinkingStyle: 'none',
+  thinkingDefault: false,
 };
 
 export const DEFAULT_PERF_PARAMS: PerfParams = {
@@ -59,6 +66,13 @@ export const DEFAULT_PERF_PARAMS: PerfParams = {
   probeBisect: 3,
   longTaskInputs: [16000, 32000, 64000],
   longTaskOutputs: [4096, 8192],
+  // 覆盖 128K / 256K / 512K / 1M 上下文；并发不设固定上限，从 1 逐级加倍探测（32 为防失控安全值）
+  ctxProbeLengths: [128000, 256000, 512000, 1024000],
+  ctxProbeStartConcurrency: 1,
+  ctxProbeMaxConcurrency: 32,
+  ctxProbeRequestsPerLevel: 2,
+  ctxProbeSlaMs: 30000,
+  ctxProbeMinSuccess: 95,
 };
 
 export const DEFAULT_FUNC_PARAMS: FuncParams = {
@@ -144,6 +158,27 @@ export function loadPerfParams(): PerfParams {
   }
   if (!Array.isArray(p.longTaskInputs)) p.longTaskInputs = DEFAULT_PERF_PARAMS.longTaskInputs;
   if (!Array.isArray(p.longTaskOutputs)) p.longTaskOutputs = DEFAULT_PERF_PARAMS.longTaskOutputs;
+  if (!Array.isArray(p.ctxProbeLengths) || !p.ctxProbeLengths.length) {
+    p.ctxProbeLengths = DEFAULT_PERF_PARAMS.ctxProbeLengths;
+  }
+  if (!Number.isFinite(p.ctxProbeStartConcurrency) || p.ctxProbeStartConcurrency < 1) {
+    p.ctxProbeStartConcurrency = DEFAULT_PERF_PARAMS.ctxProbeStartConcurrency;
+  }
+  if (
+    !Number.isFinite(p.ctxProbeMaxConcurrency) ||
+    p.ctxProbeMaxConcurrency < p.ctxProbeStartConcurrency
+  ) {
+    p.ctxProbeMaxConcurrency = DEFAULT_PERF_PARAMS.ctxProbeMaxConcurrency;
+  }
+  if (!Number.isFinite(p.ctxProbeRequestsPerLevel) || p.ctxProbeRequestsPerLevel < 1) {
+    p.ctxProbeRequestsPerLevel = DEFAULT_PERF_PARAMS.ctxProbeRequestsPerLevel;
+  }
+  if (!Number.isFinite(p.ctxProbeSlaMs) || p.ctxProbeSlaMs < 1000) {
+    p.ctxProbeSlaMs = DEFAULT_PERF_PARAMS.ctxProbeSlaMs;
+  }
+  if (!Number.isFinite(p.ctxProbeMinSuccess) || p.ctxProbeMinSuccess <= 0) {
+    p.ctxProbeMinSuccess = DEFAULT_PERF_PARAMS.ctxProbeMinSuccess;
+  }
   return p;
 }
 
@@ -179,6 +214,80 @@ export function saveKvvParams(p: KvvParams): void {
   saveJSON('kvv', p);
 }
 
+export function loadAccParams(): AccParams {
+  const p = loadJSON<AccParams>('acc', DEFAULT_ACC_PARAMS);
+  if (!['auto', 'standard', 'kimi'].includes(p.thinkingStyle)) {
+    p.thinkingStyle = DEFAULT_ACC_PARAMS.thinkingStyle;
+  }
+  if (typeof p.webSearchBody !== 'string') p.webSearchBody = '';
+  if (!Number.isFinite(p.oversizeImagePx) || p.oversizeImagePx < 512 || p.oversizeImagePx > 4096) {
+    p.oversizeImagePx = DEFAULT_ACC_PARAMS.oversizeImagePx;
+  }
+  return p;
+}
+
+export function saveAccParams(p: AccParams): void {
+  saveJSON('acc', p);
+}
+
+/** 效果验收对照表（官方结果 vs 供应商实测，百分数） */
+export function loadAccuracyRows(): AccuracyRow[] {
+  try {
+    const raw = localStorage.getItem(PREFIX + 'accuracy');
+    if (!raw) return defaultAccuracyRows();
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return defaultAccuracyRows();
+    const defaults = defaultAccuracyRows();
+    return defaults.map((d) => {
+      const hit = arr.find((r) => r && r.dataset === d.dataset);
+      const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+      return hit ? { dataset: d.dataset, official: num(hit.official), vendor: num(hit.vendor) } : d;
+    });
+  } catch {
+    return defaultAccuracyRows();
+  }
+}
+
+export function saveAccuracyRows(rows: AccuracyRow[]): void {
+  saveJSON('accuracy', rows);
+}
+
+/** 效果验收判定容差（百分数，验收清单要求 ±2%~±4%） */
+export function loadAccuracyTolerance(): number {
+  try {
+    const raw = localStorage.getItem(PREFIX + 'accuracyTolerance');
+    const v = raw == null ? 4 : Number(raw);
+    return Number.isFinite(v) && v >= 1 && v <= 10 ? v : 4;
+  } catch {
+    return 4;
+  }
+}
+
+export function saveAccuracyTolerance(v: number): void {
+  saveJSON('accuracyTolerance', v);
+}
+
+/** 统一评分标准（导入非法配置时回退默认，保证评分口径不失真） */
+export function loadStandard(): ScoreStandard {
+  try {
+    const raw = localStorage.getItem(PREFIX + 'standard');
+    if (!raw) return DEFAULT_STANDARD;
+    const parsed = JSON.parse(raw);
+    return validateStandard(parsed) ? parsed : DEFAULT_STANDARD;
+  } catch {
+    return DEFAULT_STANDARD;
+  }
+}
+
+export function saveStandard(s: ScoreStandard): void {
+  saveJSON('standard', s);
+}
+
+export function resetStandard(): ScoreStandard {
+  saveJSON('standard', DEFAULT_STANDARD);
+  return DEFAULT_STANDARD;
+}
+
 const HISTORY_KEY = 'history';
 const MAX_HISTORY = 12;
 
@@ -211,6 +320,20 @@ function trimReport(report: Report): Report {
             checks: s.checks.map((c) => ({
               ...c,
               raw: undefined,
+              detail: clip(c.detail, 300),
+              got: c.got ? clip(c.got, 160) : undefined,
+            })),
+          })),
+        }
+      : undefined,
+    // 验收结果同样裁剪长文本
+    acceptance: report.acceptance
+      ? {
+          ...report.acceptance,
+          suites: report.acceptance.suites.map((s) => ({
+            ...s,
+            checks: s.checks.map((c) => ({
+              ...c,
               detail: clip(c.detail, 300),
               got: c.got ? clip(c.got, 160) : undefined,
             })),

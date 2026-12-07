@@ -42,6 +42,13 @@ const params: PerfParams = {
   probeBisect: 2,
   longTaskInputs: [4000, 8000],
   longTaskOutputs: [1024],
+  // 冒烟用小阶梯验证探测逻辑即可，避免超长上下文拖慢自测
+  ctxProbeLengths: [2000, 4000],
+  ctxProbeStartConcurrency: 1,
+  ctxProbeMaxConcurrency: 2,
+  ctxProbeRequestsPerLevel: 2,
+  ctxProbeSlaMs: 15000,
+  ctxProbeMinSuccess: 95,
 };
 
 let failures = 0;

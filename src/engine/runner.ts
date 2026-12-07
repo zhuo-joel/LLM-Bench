@@ -19,6 +19,9 @@ import { casePrompt } from './funcCases';
 import { PERF_SUITES } from './perfSuites';
 import { buildFindings, computeScore } from '../lib/scoring';
 import type { KvvParams, KvvSuiteResult } from '../kvv/suites';
+import type { AccParams, AccuracyRow, AccSuiteResult } from '../acceptance/suites';
+import { DEFAULT_STANDARD } from '../lib/standard';
+import type { ScoreStandard } from '../lib/standard';
 
 export const APP_VERSION = '1.0.0';
 
@@ -293,11 +296,18 @@ export function buildReport(input: {
   funcResults: FuncResult[];
   kvvParams?: KvvParams;
   kvvSuites?: KvvSuiteResult[];
+  accParams?: AccParams;
+  accSuites?: AccSuiteResult[];
+  accuracyRows?: AccuracyRow[];
+  accuracyTolerancePct?: number;
+  standard?: ScoreStandard;
   durationMs: number;
 }): Report {
   const { cfg } = input;
-  const score: ScoreBreakdown = computeScore(input.suites, input.funcResults);
+  const standard = input.standard ?? DEFAULT_STANDARD;
+  const score: ScoreBreakdown = computeScore(input.suites, input.funcResults, standard);
   const kvvSuites = input.kvvSuites ?? [];
+  const accSuites = input.accSuites ?? [];
   return {
     id: `rep-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     createdAt: Date.now(),
@@ -318,8 +328,18 @@ export function buildReport(input: {
       kvvSuites.length && input.kvvParams
         ? { params: input.kvvParams, suites: kvvSuites }
         : undefined,
+    acceptance:
+      accSuites.length && input.accParams
+        ? {
+            params: input.accParams,
+            suites: accSuites,
+            accuracy: input.accuracyRows ?? [],
+            accuracyTolerancePct: input.accuracyTolerancePct ?? 4,
+          }
+        : undefined,
+    standardVersion: standard.version,
     score,
-    findings: buildFindings(input.suites, input.funcResults, score, kvvSuites),
+    findings: buildFindings(input.suites, input.funcResults, score, kvvSuites, accSuites),
     userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
     appVersion: APP_VERSION,
   };

@@ -17,6 +17,8 @@ export interface ChatOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   onDelta?: (text: string, isReasoning: boolean) => void;
+  /** 覆盖思考开关：true/false 或指定 effort；不传则用 cfg.thinkingDefault */
+  thinking?: boolean | 'low' | 'high' | 'max';
 }
 
 export interface ChatResult {
@@ -192,6 +194,32 @@ function toAnthropicMessages(messages: ChatMessage[]) {
   return { system: system.join('\n\n'), messages: out };
 }
 
+/**
+ * 构造思考开关的请求参数（按 cfg.thinkingStyle 风格）：
+ * - standard → reasoning_effort：关闭为 'none'，开启为指定 effort（默认 'high'）
+ * - kimi → 私有 thinking 对象：{"type":"enabled"|"disabled","keep":"all","effort":...}
+ * - template_kwargs → chat_template_kwargs.thinking
+ */
+export function thinkingBody(
+  cfg: EndpointConfig,
+  override?: boolean | 'low' | 'high' | 'max',
+): Record<string, unknown> {
+  const style = cfg.thinkingStyle;
+  if (!style || style === 'none') return {};
+  const v = override ?? cfg.thinkingDefault;
+  const enabled = v !== false;
+  const effort = typeof v === 'string' ? v : 'high';
+  if (style === 'standard') {
+    return enabled ? { reasoning_effort: effort } : { reasoning_effort: 'none' };
+  }
+  if (style === 'kimi') {
+    return enabled
+      ? { thinking: { type: 'enabled', keep: 'all', effort } }
+      : { thinking: { type: 'disabled' } };
+  }
+  return { chat_template_kwargs: { thinking: enabled } };
+}
+
 function buildBody(
   cfg: EndpointConfig,
   opts: ChatOptions,
@@ -225,6 +253,7 @@ function buildBody(
     model: cfg.model,
     messages: toOpenAIMessages(opts.messages),
     stream,
+    ...thinkingBody(cfg, opts.thinking),
   };
   if (cfg.reasoningMode) {
     body.max_completion_tokens = maxTokens;

@@ -42,6 +42,24 @@
 
 **隐私与安全**：所有请求都由浏览器直接发往你填的接口，**API Key 不经过任何第三方服务**；默认只保存在当前浏览器 localStorage（可在「高级设置」里关闭记住密钥）。
 
+## 界面截图
+
+**性能测试主页**（9 个套件可勾选，含上下文×并发探测）
+
+![性能测试](docs/screenshots/perf-tab.png)
+
+**端点配置**：从 `/models` 拉取模型列表，下拉选择后一键测试连接
+
+![端点配置与模型列表](docs/screenshots/config-models.png)
+
+**供应商接入验收**：验收清单固化为可执行套件，MANUAL 项人工确认
+
+![接入验收](docs/screenshots/acceptance-tab.png)
+
+**评测报告**：综合评级 + 性能分项 + 结论建议，支持 HTML/Markdown/JSON/PDF 导出
+
+![评测报告](docs/screenshots/report.png)
+
 ## 环境要求
 
 - Node.js ≥ 18（推荐 20+）

@@ -1,0 +1,13 @@
+node_modules
+dist
+dist-smoke
+dist-smoke-kvv
+dist-verify-report
+*.local
+.DS_Store
+.vite
+
+# 评测报告与截图等运行时产物，不入库
+示例评测报告*.html
+示例评测报告*.md
+示例报告-截图-*.png

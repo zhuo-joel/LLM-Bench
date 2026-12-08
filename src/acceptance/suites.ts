@@ -157,15 +157,20 @@ function finish(
   };
 }
 
-/** 验收探测基于 OpenAI 兼容格式；Anthropic 格式整套件跳过 */
-function guardOpenAI(sc: SuiteCtx): boolean {
-  if (sc.ctx.cfg.format !== 'anthropic') return true;
+/** 是否为 Anthropic Messages 格式端点 */
+function isAnthropic(sc: SuiteCtx): boolean {
+  return sc.ctx.cfg.format === 'anthropic';
+}
+
+/** 协议专属套件守卫：response_format / mid-system / 思考开关 等仅 OpenAI 协议可探测的项目跳过 */
+function guardOpenAIOnly(sc: SuiteCtx, reason: string): boolean {
+  if (!isAnthropic(sc)) return true;
   push(sc, {
     id: `${sc.suiteId}.format.skip`,
     name: '协议格式',
     status: 'skip',
-    detail: '验收探测基于 OpenAI 兼容格式；当前端点为 Anthropic Messages 格式，请改跑 KVV 预检或人工验证。',
-    expect: 'OpenAI 兼容格式',
+    detail: `${reason}，该探测项仅适用于 OpenAI 兼容协议；Anthropic 端点请人工验证对应能力。`,
+    expect: 'OpenAI 兼容协议专属探测',
   });
   return false;
 }
@@ -185,9 +190,6 @@ function validFinish(r: RawResult): boolean {
 async function suiteAuth(ctx: AccRunContext): Promise<AccSuiteResult> {
   const sc: SuiteCtx = { ctx, suiteId: 'auth-security', checks: [], notes: [] };
   const started = Date.now();
-  if (!guardOpenAI(sc)) {
-    return finish(sc, started, 'auth-security', '鉴权与安全', '无效 API Key 返回 401；过期/被吊销 Token 拒绝访问', '鉴权与安全');
-  }
 
   // 对照组：有效密钥应能访问
   const ok0 = await call(sc, {
@@ -258,9 +260,6 @@ async function suiteAuth(ctx: AccRunContext): Promise<AccSuiteResult> {
 async function suiteErrorFormat(ctx: AccRunContext): Promise<AccSuiteResult> {
   const sc: SuiteCtx = { ctx, suiteId: 'error-format', checks: [], notes: [] };
   const started = Date.now();
-  if (!guardOpenAI(sc)) {
-    return finish(sc, started, 'error-format', '错误信息返回说明', '4xx/5xx 时返回规范、可读的错误信息', '错误信息返回说明');
-  }
 
   // 触发一个必然 4xx 的错误：不存在的模型名
   const r = await call(sc, {
@@ -314,9 +313,6 @@ async function suiteErrorFormat(ctx: AccRunContext): Promise<AccSuiteResult> {
 async function suiteResponseIntegrity(ctx: AccRunContext): Promise<AccSuiteResult> {
   const sc: SuiteCtx = { ctx, suiteId: 'response-integrity', checks: [], notes: [] };
   const started = Date.now();
-  if (!guardOpenAI(sc)) {
-    return finish(sc, started, 'response-integrity', '返回内容正确性', '无重复字段、关键字段非空、无乱码/训练数据泄漏', '返回内容的正确性');
-  }
 
   const r = await call(sc, {
     ...baseBody(sc),
@@ -348,17 +344,18 @@ async function suiteResponseIntegrity(ctx: AccRunContext): Promise<AccSuiteResul
   }
 
   const j = r.json;
-  const required = ['id', 'object', 'choices'];
+  const anth = isAnthropic(sc);
+  const required = anth ? ['id', 'type', 'content', 'model'] : ['id', 'object', 'choices'];
   const missing = required.filter((k) => j?.[k] == null);
   push(sc, {
     id: 'integrity.required-fields',
-    name: '关键字段返回且非空（id/object/choices/usage）',
+    name: anth ? '关键字段返回且非空（id/type/content/usage）' : '关键字段返回且非空（id/object/choices/usage）',
     status: missing.length === 0 && j?.usage != null ? 'pass' : 'fail',
     detail:
       missing.length === 0 && j?.usage != null
         ? '关键字段齐全'
         : `缺失字段：${[...missing, ...(j?.usage == null ? ['usage'] : [])].join(', ') || '无'}`,
-    expect: 'id / object / choices / usage 均存在且非 null',
+    expect: anth ? 'id / type / content / usage 均存在且非 null' : 'id / object / choices / usage 均存在且非 null',
     got: missing.join(', ') || '齐全',
     durationMs: r.totalMs,
   });
@@ -368,7 +365,10 @@ async function suiteResponseIntegrity(ctx: AccRunContext): Promise<AccSuiteResul
     const re = new RegExp(`"${key}"\\s*:`, 'g');
     return (r.text.match(re) || []).length;
   };
-  const dupKeys = ['choices', 'usage', 'content', 'finish_reason'].filter((k) => dupCheck(k) > 1);
+  const dupKeys = (anth
+    ? ['content', 'usage', 'stop_reason']
+    : ['choices', 'usage', 'content', 'finish_reason']
+  ).filter((k) => dupCheck(k) > 1);
   push(sc, {
     id: 'integrity.no-duplicate',
     name: 'response 中不出现重复字段（content/usage 等）',
@@ -425,7 +425,7 @@ const SCHEMA_BODY = {
 async function suiteStructuredOutput(ctx: AccRunContext): Promise<AccSuiteResult> {
   const sc: SuiteCtx = { ctx, suiteId: 'structured-output', checks: [], notes: [] };
   const started = Date.now();
-  if (!guardOpenAI(sc)) {
+  if (!guardOpenAIOnly(sc, 'response_format 为 OpenAI 协议字段')) {
     return finish(sc, started, 'structured-output', '结构化输出能力支持', 'response_format 的 text / json / json_schema 模式与原厂一致', '结构化输出能力支持');
   }
 
@@ -558,9 +558,6 @@ function argsValidJson(args: string): boolean {
 async function suiteToolCalling(ctx: AccRunContext): Promise<AccSuiteResult> {
   const sc: SuiteCtx = { ctx, suiteId: 'tool-calling', checks: [], notes: [] };
   const started = Date.now();
-  if (!guardOpenAI(sc)) {
-    return finish(sc, started, 'tool-calling', '工具调用', '协议合规 / tool_choice 四模式 / 幻觉防御 / 错误恢复 / 边界异常', '工具调用');
-  }
 
   // 1) auto：明确场景应触发调用
   const r1 = await call(sc, toolBody(sc, '北京现在天气怎么样？', 'auto'));
@@ -723,9 +720,6 @@ async function suiteToolCalling(ctx: AccRunContext): Promise<AccSuiteResult> {
 async function suiteUsageStructure(ctx: AccRunContext): Promise<AccSuiteResult> {
   const sc: SuiteCtx = { ctx, suiteId: 'usage-structure', checks: [], notes: [] };
   const started = Date.now();
-  if (!guardOpenAI(sc)) {
-    return finish(sc, started, 'usage-structure', 'usage 返回结构体', '按标准返回 usage 结构体，位置与字段正确', 'usage 返回结构体');
-  }
 
   const r = await call(sc, {
     ...baseBody(sc),
@@ -745,8 +739,9 @@ async function suiteUsageStructure(ctx: AccRunContext): Promise<AccSuiteResult> 
   }
 
   const u = r.json?.usage;
-  const pt = u?.prompt_tokens;
-  const ct = u?.completion_tokens;
+  const anth = isAnthropic(sc);
+  const pt = anth ? u?.input_tokens : u?.prompt_tokens;
+  const ct = anth ? u?.output_tokens : u?.completion_tokens;
   const tt = u?.total_tokens;
   push(sc, {
     id: 'usage.presence',
@@ -757,18 +752,24 @@ async function suiteUsageStructure(ctx: AccRunContext): Promise<AccSuiteResult> 
     got: u ? '存在' : '缺失',
     durationMs: r.totalMs,
   });
+  const fieldLabel = anth ? 'input_tokens / output_tokens' : 'prompt_tokens / completion_tokens / total_tokens';
+  const fieldsOk =
+    typeof pt === 'number' &&
+    pt > 0 &&
+    typeof ct === 'number' &&
+    ct >= 0 &&
+    (anth || typeof tt === 'number');
   push(sc, {
     id: 'usage.fields',
-    name: 'prompt_tokens / completion_tokens / total_tokens 为数字',
-    status:
-      typeof pt === 'number' && pt > 0 && typeof ct === 'number' && ct >= 0 && typeof tt === 'number'
-        ? 'pass'
-        : 'fail',
-    detail: `prompt_tokens=${pt ?? '缺失'}, completion_tokens=${ct ?? '缺失'}, total_tokens=${tt ?? '缺失'}`,
-    expect: '三个字段均为数字且 prompt_tokens>0',
-    got: `pt=${pt ?? '—'}, ct=${ct ?? '—'}, tt=${tt ?? '—'}`,
+    name: `${fieldLabel} 为数字`,
+    status: fieldsOk ? 'pass' : 'fail',
+    detail: anth
+      ? `input_tokens=${pt ?? '缺失'}, output_tokens=${ct ?? '缺失'}`
+      : `prompt_tokens=${pt ?? '缺失'}, completion_tokens=${ct ?? '缺失'}, total_tokens=${tt ?? '缺失'}`,
+    expect: anth ? '两个字段均为数字且 input_tokens>0' : '三个字段均为数字且 prompt_tokens>0',
+    got: `pt=${pt ?? '—'}, ct=${ct ?? '—'}${anth ? '' : `, tt=${tt ?? '—'}`}`,
   });
-  if (typeof pt === 'number' && typeof ct === 'number' && typeof tt === 'number') {
+  if (!anth && typeof pt === 'number' && typeof ct === 'number' && typeof tt === 'number') {
     push(sc, {
       id: 'usage.consistency',
       name: 'total_tokens = prompt + completion（口径一致）',
@@ -777,9 +778,17 @@ async function suiteUsageStructure(ctx: AccRunContext): Promise<AccSuiteResult> 
       expect: 'total_tokens = prompt_tokens + completion_tokens',
       got: `${tt} vs ${pt + ct}`,
     });
+  } else if (anth && typeof pt === 'number' && typeof ct === 'number') {
+    push(sc, {
+      id: 'usage.consistency',
+      name: 'Anthropic usage 无 total_tokens 字段',
+      status: 'skip',
+      detail: 'Anthropic 协议只返回 input_tokens / output_tokens，total 由调用方自行加总，不做一致性校验。',
+      expect: '不适用',
+    });
   }
 
-  // 流式 usage（stream_options.include_usage）
+  // 流式 usage（OpenAI: stream_options.include_usage；Anthropic: 事件流自带 usage）
   const rs = await call(sc, {
     ...baseBody(sc),
     messages: [{ role: 'user', content: '只回复 OK' }],
@@ -788,11 +797,18 @@ async function suiteUsageStructure(ctx: AccRunContext): Promise<AccSuiteResult> 
     stream_options: { include_usage: true },
   });
   if (!isInfra(rs) && rs.status === 200) {
+    const streamUsageOk = anth
+      ? rs.usage && typeof rs.usage.input_tokens === 'number'
+      : rs.usage && typeof rs.usage.prompt_tokens === 'number';
     push(sc, {
       id: 'usage.stream',
-      name: '流式模式返回 usage（stream_options.include_usage）',
-      status: rs.usage && typeof rs.usage.prompt_tokens === 'number' ? 'pass' : 'fail',
-      detail: rs.usage ? '流式末分片携带 usage' : '流式响应全程未出现 usage（或不支持 stream_options）',
+      name: anth ? '流式模式返回 usage（message_start / message_delta）' : '流式模式返回 usage（stream_options.include_usage）',
+      status: streamUsageOk ? 'pass' : 'fail',
+      detail: streamUsageOk
+        ? '流式事件携带 usage'
+        : rs.usage
+          ? '流式事件携带 usage 但缺少 token 数字字段'
+          : '流式响应全程未出现 usage（或不支持 stream_options）',
       expect: '流式响应包含 usage',
       got: rs.usage ? '有 usage' : '无 usage',
       durationMs: rs.totalMs,
@@ -818,9 +834,6 @@ async function suiteUsageStructure(ctx: AccRunContext): Promise<AccSuiteResult> 
 async function suiteMultiTurn(ctx: AccRunContext): Promise<AccSuiteResult> {
   const sc: SuiteCtx = { ctx, suiteId: 'multi-turn', checks: [], notes: [] };
   const started = Date.now();
-  if (!guardOpenAI(sc)) {
-    return finish(sc, started, 'multi-turn', '多轮对话支持', '同一会话携带历史消息连续多轮对话，无错误码/空值/卡死/finish_reason 错误', '多轮对话支持');
-  }
 
   const messages: Record<string, unknown>[] = [];
   const turns = ['请记住：我的幸运数字是 7431。只回复"记住了"。', '我的幸运数字是多少？只输出数字。', '把它乘以 2 是多少？只输出数字。'];
@@ -915,7 +928,7 @@ function resolveThinkStyle(sc: SuiteCtx): ThinkMode | null {
 async function suiteThinkingEos(ctx: AccRunContext): Promise<AccSuiteResult> {
   const sc: SuiteCtx = { ctx, suiteId: 'thinking-eos', checks: [], notes: [] };
   const started = Date.now();
-  if (!guardOpenAI(sc)) {
+  if (!guardOpenAIOnly(sc, '思考参数（kimi 私有对象 / reasoning_effort）为 OpenAI 系协议，Anthropic 思考使用独立的 thinking.budget_tokens 协议')) {
     return finish(sc, started, 'thinking-eos', '思考开关与 EOS 抑制', '思考可开可关；复杂推理过程中不被 EOS 提前截断（与原厂一致）', '模型思考过程 EOS 抑制机制');
   }
   const style = resolveThinkStyle(sc);
@@ -1022,6 +1035,8 @@ function cachedTokensOf(r: RawResult): number {
     (typeof d?.cached_tokens === 'number' && d.cached_tokens) ||
     (typeof u.prompt_cache_hit_tokens === 'number' && u.prompt_cache_hit_tokens) ||
     (typeof u.cached_tokens === 'number' && u.cached_tokens) ||
+    // Anthropic 协议：缓存命中回显在 cache_read_input_tokens
+    (typeof u.cache_read_input_tokens === 'number' && u.cache_read_input_tokens) ||
     0;
   return v;
 }
@@ -1029,9 +1044,6 @@ function cachedTokensOf(r: RawResult): number {
 async function suiteCacheProbe(ctx: AccRunContext): Promise<AccSuiteResult> {
   const sc: SuiteCtx = { ctx, suiteId: 'cache-probe', checks: [], notes: [] };
   const started = Date.now();
-  if (!guardOpenAI(sc)) {
-    return finish(sc, started, 'cache-probe', 'Cache 能力支持', '自动/显式缓存、TTL 与设置方式、response 中 cached token 获取方式（与原厂一致）', 'Cache 能力支持');
-  }
 
   // 构造约 1200 tokens 的固定前缀，重复两次以探测缓存命中
   const seed = '评测缓存探测前缀：大模型供应商接入验收统一标准测试材料。';
@@ -1112,9 +1124,6 @@ const TINY_WAV_BASE64 =
 async function suiteMultimodal(ctx: AccRunContext): Promise<AccSuiteResult> {
   const sc: SuiteCtx = { ctx, suiteId: 'multimodal-probe', checks: [], notes: [] };
   const started = Date.now();
-  if (!guardOpenAI(sc)) {
-    return finish(sc, started, 'multimodal-probe', '多模态能力支持', '图片/音频/视频输入理解、文件大小超限错误提示', '多模态能力支持');
-  }
 
   // 1) 图片输入与理解
   try {
@@ -1259,9 +1268,6 @@ async function suiteMultimodal(ctx: AccRunContext): Promise<AccSuiteResult> {
 async function suiteWebSearch(ctx: AccRunContext): Promise<AccSuiteResult> {
   const sc: SuiteCtx = { ctx, suiteId: 'web-search', checks: [], notes: [] };
   const started = Date.now();
-  if (!guardOpenAI(sc)) {
-    return finish(sc, started, 'web-search', '联网搜索能力支持', '联网搜索的支持与开启方式（与原厂一致）', '联网搜索能力支持');
-  }
 
   const raw = ctx.params.webSearchBody.trim();
   if (!raw) {
@@ -1320,7 +1326,7 @@ async function suiteWebSearch(ctx: AccRunContext): Promise<AccSuiteResult> {
 async function suiteMidSystem(ctx: AccRunContext): Promise<AccSuiteResult> {
   const sc: SuiteCtx = { ctx, suiteId: 'mid-system', checks: [], notes: [] };
   const started = Date.now();
-  if (!guardOpenAI(sc)) {
+  if (!guardOpenAIOnly(sc, 'Anthropic 协议中 system 是顶层参数而非消息角色，不存在 mid-system 概念')) {
     return finish(sc, started, 'mid-system', 'mid-system 支持', 'system 消息出现在对话中部时仍被正确处理（与原厂一致）', '需支持 mid-system');
   }
 

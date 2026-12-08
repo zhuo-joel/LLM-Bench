@@ -183,6 +183,66 @@ async function main() {
   }
   console.log(`   性能 ${report.score.perfScore} / 功能 ${report.score.funcScore} / 综合 ${report.score.total}`);
 
+  console.log('\n6) Anthropic 格式链路（/v1/messages）');
+  const anthCfg: EndpointConfig = { ...cfg, format: 'anthropic', model: 'mock-model' };
+  const aModels = await listModels(anthCfg);
+  check('Anthropic 获取模型列表', aModels.ok && aModels.models.includes('mock-model'), aModels.error ?? '');
+  const aPing = await chat(anthCfg, {
+    messages: [{ role: 'user', content: '请只回复 OK' }],
+    maxTokens: 16,
+    stream: false,
+  });
+  check('Anthropic 非流式对话', aPing.ok && aPing.content.includes('OK'), aPing.error ?? aPing.content);
+  const aStream = await chat(anthCfg, {
+    messages: [{ role: 'user', content: '用一句话介绍北京' }],
+    maxTokens: 64,
+    stream: true,
+  });
+  check(
+    'Anthropic 流式对话',
+    aStream.ok && aStream.streamed && aStream.content.trim().length > 0 && aStream.ttftMs != null,
+    aStream.error ?? `${aStream.chunkCount} 分片 · TTFT ${Math.round(aStream.ttftMs ?? 0)} ms`,
+  );
+  const aSuites = await runPerfSuites(['baseline'], {
+    cfg: anthCfg,
+    params,
+    signal,
+    record: () => {},
+    log: () => {},
+  });
+  const aBase = aSuites.find((s) => s.id === 'baseline');
+  check(
+    'Anthropic 基线性能套件',
+    !!aBase && aBase.total.ok > 0 && aBase.tps.ok > 0,
+    aBase ? `成功率 ${aBase.total.successRate.toFixed(0)}% · 吞吐 ${aBase.tps.mean.toFixed(1)} tok/s` : '无结果',
+  );
+  const anthCases = FUNC_CASES.filter((c) => ['chat-basic', 'instr-json'].includes(c.id));
+  const aFunc = await runFuncCases(anthCases, {
+    cfg: anthCfg,
+    params: { useJudge: false, judgeModel: '', parallel: 2, onlyCategories: [] },
+    signal,
+    log: () => {},
+  });
+  check(
+    'Anthropic 功能用例',
+    aFunc.length === 2 && aFunc.every((r) => r.ok),
+    aFunc.map((r) => `${r.name}:${Math.round(r.score * 100)}%`).join('，'),
+  );
+  const aReport = buildReport({
+    cfg: anthCfg,
+    perfParams: params,
+    funcParams: { useJudge: false, judgeModel: '', parallel: 2, onlyCategories: [] },
+    suites: aSuites,
+    funcResults: aFunc,
+    durationMs: 1234,
+  });
+  const aHtml = toHtml(aReport);
+  check(
+    'Anthropic 报告导出',
+    aHtml.includes('大模型评测报告') && aHtml.includes('Anthropic Messages'),
+    `${aHtml.length} 字符`,
+  );
+
   if (failures > 0) {
     console.error(`\n冒烟测试失败：${failures} 项未通过`);
     process.exit(1);

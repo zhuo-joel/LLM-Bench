@@ -698,6 +698,135 @@ function kvvCount(text) {
   return Math.round(cjk * 1.5 + other / 4);
 }
 
+/* --------------------------- Anthropic Messages 格式 --------------------------- */
+
+/** 提取 Anthropic content（字符串或 block 数组）中的文本 */
+function anthTextOf(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((p) => {
+      if (p?.type === 'text') return p.text ?? '';
+      if (p?.type === 'tool_result') {
+        return typeof p.content === 'string' ? p.content : JSON.stringify(p.content ?? '');
+      }
+      return '';
+    })
+    .join('');
+}
+
+/** 归一化 Anthropic 消息为内部（OpenAI 风格）形状，复用回复流水线 */
+function anthNormMessages(body) {
+  const out = [];
+  const sys = anthTextOf(body.system);
+  if (sys) out.push({ role: 'system', content: sys });
+  for (const m of body.messages ?? []) {
+    out.push({ role: m.role, content: anthTextOf(m.content) });
+  }
+  return out;
+}
+
+async function handleAnthropic(res, body) {
+  const messages = anthNormMessages(body);
+  const lastContent = String(messages[messages.length - 1]?.content ?? '');
+  const tools = Array.isArray(body.tools) ? body.tools : [];
+  const choiceType = body.tool_choice?.type;
+  const forced = choiceType === 'any' || choiceType === 'tool';
+  const wantTool = tools.length > 0 && choiceType !== 'none' && (forced || lastContent.includes('天气'));
+  const toolName = choiceType === 'tool' ? body.tool_choice.name : tools[0]?.name || 'get_weather';
+  const toolInput = {
+    city: lastContent.includes('上海') ? '上海' : '北京',
+    unit: lastContent.toLowerCase().includes('fahrenheit') ? 'fahrenheit' : 'celsius',
+  };
+
+  const content = wantTool ? '' : replyFor(messages);
+  const u = usageOf(messages, content || 'tool');
+  const usage = { input_tokens: u.prompt_tokens, output_tokens: u.completion_tokens };
+  const model = body.model || 'mock-model';
+  const msgId = `msg_mock_${Date.now()}`;
+
+  if (!body.stream) {
+    const blocks = wantTool
+      ? [{ type: 'tool_use', id: 'toolu_mock_1', name: toolName, input: toolInput }]
+      : [{ type: 'text', text: content }];
+    sendJson(res, 200, {
+      id: msgId,
+      type: 'message',
+      role: 'assistant',
+      model,
+      content: blocks,
+      stop_reason: wantTool ? 'tool_use' : 'end_turn',
+      stop_sequence: null,
+      usage,
+    });
+    return;
+  }
+
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache',
+    connection: 'keep-alive',
+  });
+  const ev = (type, obj) => res.write(`event: ${type}\ndata: ${JSON.stringify(obj)}\n\n`);
+  ev('message_start', {
+    type: 'message_start',
+    message: {
+      id: msgId,
+      type: 'message',
+      role: 'assistant',
+      model,
+      content: [],
+      stop_reason: null,
+      stop_sequence: null,
+      usage: { input_tokens: usage.input_tokens, output_tokens: 0 },
+    },
+  });
+  if (wantTool) {
+    ev('content_block_start', {
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'tool_use', id: 'toolu_mock_1', name: toolName, input: {} },
+    });
+    const argsStr = JSON.stringify(toolInput);
+    for (const part of argsStr.match(/.{1,6}/g) || []) {
+      await sleep(CHUNK_MS);
+      ev('content_block_delta', {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'input_json_delta', partial_json: part },
+      });
+    }
+    ev('content_block_stop', { type: 'content_block_stop', index: 0 });
+    ev('message_delta', {
+      type: 'message_delta',
+      delta: { stop_reason: 'tool_use', stop_sequence: null },
+      usage: { output_tokens: usage.output_tokens },
+    });
+  } else {
+    ev('content_block_start', {
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'text', text: '' },
+    });
+    for (const piece of tokenize(content)) {
+      await sleep(CHUNK_MS);
+      ev('content_block_delta', {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'text_delta', text: piece },
+      });
+    }
+    ev('content_block_stop', { type: 'content_block_stop', index: 0 });
+    ev('message_delta', {
+      type: 'message_delta',
+      delta: { stop_reason: 'end_turn', stop_sequence: null },
+      usage: { output_tokens: usage.output_tokens },
+    });
+  }
+  ev('message_stop', { type: 'message_stop' });
+  res.end();
+}
+
 const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', '*');
@@ -718,7 +847,9 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (!url.pathname.endsWith('/chat/completions') || req.method !== 'POST') {
+  const isChat = url.pathname.endsWith('/chat/completions') && req.method === 'POST';
+  const isMessages = url.pathname.endsWith('/messages') && req.method === 'POST';
+  if (!isChat && !isMessages) {
     sendJson(res, 404, { error: { message: `not found: ${url.pathname}` } });
     return;
   }
@@ -744,6 +875,31 @@ const server = http.createServer(async (req, res) => {
 
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const lastContent = String(messages[messages.length - 1]?.content ?? '');
+
+  // 未知模型名返回结构化 404（贴近真实供应商行为）
+  if (body.model && !['mock-model', 'mock-fast'].includes(body.model)) {
+    if (isMessages) {
+      sendJson(res, 404, {
+        type: 'error',
+        error: { type: 'not_found_error', message: `model: ${body.model} does not exist` },
+      });
+    } else {
+      sendJson(res, 404, {
+        error: {
+          message: `The model '${body.model}' does not exist`,
+          type: 'invalid_request_error',
+          code: 'model_not_found',
+        },
+      });
+    }
+    return;
+  }
+
+  // Anthropic Messages 格式分支：归一化为内部消息形状后复用同一回复流水线
+  if (isMessages) {
+    await handleAnthropic(res, body, messages);
+    return;
+  }
 
   // KVV 严格模式：按 Kimi 契约校验请求
   if (KVV_STRICT && kvvValidate(res, body)) return;

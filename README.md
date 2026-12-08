@@ -166,7 +166,9 @@ npm run proxy      # 监听 127.0.0.1:8787
 
 ## 供应商接入验收（Acceptance）
 
-「接入验收」页把供应商接入验收清单固化为可执行套件。能自动探测的自动跑，供应商策略项标记为 MANUAL 人工确认：
+「接入验收」页把供应商接入验收清单固化为可执行套件。能自动探测的自动跑，供应商策略项标记为 MANUAL 人工确认。
+
+**双协议支持**：验收探测同时覆盖 OpenAI `/chat/completions` 与 Anthropic `/messages`——`rawChat` 会按端点格式自动转换请求体与解析响应。其中 3 个协议专属套件（结构化输出 `response_format`、mid-system、思考开关与 EOS 抑制）在 Anthropic 格式下标记 SKIP，其余 10 个套件在两种协议下均实际执行。
 
 | 套件 | 对应验收清单条目 | 探测内容 |
 | --- | --- | --- |
@@ -250,7 +252,13 @@ npm run mock                                   # 终端 1
 SMOKE_PROXY=http://127.0.0.1:8787/ npm run smoke   # 终端 2（可选，同时验证代理）
 ```
 
-冒烟测试会在 Node 里直接驱动评测引擎跑完所有套件、用例与报告导出，并逐项断言。
+冒烟测试会在 Node 里直接驱动评测引擎跑完所有套件、用例与报告导出，并逐项断言；其中第 6 节专门验证 Anthropic `/v1/messages` 格式链路（模型列表 / 非流式 / 流式 / 性能套件 / 功能用例 / 报告导出）。模拟服务同时实现了 `/v1/chat/completions` 与 `/v1/messages` 两个端点。
+
+验收套件的双协议冒烟单独执行：
+
+```bash
+npm run smoke:acc        # OpenAI 与 Anthropic 两种格式各跑一遍验收套件并断言
+```
 
 KVV 预检需要模拟服务按 Kimi 契约校验请求，因此要开严格模式：
 

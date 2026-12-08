@@ -13,6 +13,7 @@
     "mock": "node server/mock-llm.mjs",
     "smoke": "vite build --config scripts/smoke.vite.config.ts && node dist-smoke/smoke.js",
     "smoke:kvv": "vite build --config scripts/smoke-kvv.vite.config.ts && node dist-smoke-kvv/smoke-kvv.js",
+    "smoke:acc": "vite build --config scripts/smoke-acc.vite.config.ts && node dist-smoke-acc/smoke-acc.js",
     "verify:report": "vite build --config scripts/verify-report.vite.config.ts && node dist-verify-report/verify-report.js"
   },
   "dependencies": {

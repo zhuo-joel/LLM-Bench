@@ -51,7 +51,7 @@ export interface RawOptions {
   timeoutMs?: number;
 }
 
-/** 从一段 SSE 文本里重组出与非流式等价的响应 */
+/** 从一段 SSE 文本里重组出与非流式等价的响应（OpenAI 分片格式） */
 function accumulate(chunks: any[], acc: RawResult): void {
   for (const chunk of chunks) {
     acc.chunkCount++;
@@ -84,6 +84,42 @@ function accumulate(chunks: any[], acc: RawResult): void {
   acc.toolCalls = acc.toolCalls.filter(Boolean);
 }
 
+/** Anthropic SSE 事件流重组（message_start / content_block_* / message_delta） */
+function accumulateAnthropic(chunks: any[], acc: RawResult): void {
+  for (const chunk of chunks) {
+    acc.chunkCount++;
+    const type = chunk?.type;
+    if (type === 'message_start') {
+      const u = chunk?.message?.usage;
+      if (u) {
+        acc.usage = { ...(acc.usage ?? {}), ...u };
+        if (typeof u.input_tokens === 'number') acc.promptTokens = u.input_tokens;
+      }
+    } else if (type === 'content_block_start') {
+      const block = chunk?.content_block;
+      if (block?.type === 'tool_use') {
+        acc.toolCalls.push({ id: block.id || '', name: block.name || '', arguments: '' });
+      }
+    } else if (type === 'content_block_delta') {
+      const d = chunk?.delta || {};
+      if (d.type === 'text_delta' && typeof d.text === 'string') acc.content += d.text;
+      else if (d.type === 'thinking_delta' && typeof d.thinking === 'string') acc.reasoning += d.thinking;
+      else if (d.type === 'input_json_delta' && typeof d.partial_json === 'string') {
+        const last = acc.toolCalls[acc.toolCalls.length - 1];
+        if (last) last.arguments += d.partial_json;
+      }
+    } else if (type === 'message_delta') {
+      if (chunk?.delta?.stop_reason) acc.finishReason = chunk.delta.stop_reason;
+      const u = chunk?.usage;
+      // message_delta 的 usage 通常只带 output_tokens，必须合并而非覆盖 message_start 的完整 usage
+      if (u) {
+        acc.usage = { ...(acc.usage ?? {}), ...u };
+        if (typeof u.input_tokens === 'number') acc.promptTokens = u.input_tokens;
+      }
+    }
+  }
+}
+
 function parseSSE(text: string): any[] {
   const out: any[] = [];
   for (const line of text.split('\n')) {
@@ -100,7 +136,97 @@ function parseSSE(text: string): any[] {
   return out;
 }
 
-/** 发起一次原始 chat/completions 请求 */
+/** OpenAI 风格 content（字符串或 parts 数组）转 Anthropic content blocks */
+function anthConvertContent(content: unknown): unknown {
+  if (content == null || typeof content === 'string') return content ?? '';
+  if (!Array.isArray(content)) return content;
+  const blocks: Record<string, unknown>[] = [];
+  for (const p of content as Record<string, unknown>[]) {
+    if (p?.type === 'text') {
+      blocks.push({ type: 'text', text: p.text });
+    } else if (p?.type === 'image_url') {
+      const url = String((p.image_url as { url?: string })?.url ?? '');
+      const m = url.match(/^data:([^;]+);base64,(.+)$/);
+      if (m) blocks.push({ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
+      else blocks.push({ type: 'image', source: { type: 'url', url } });
+    } else {
+      // 其余 part 类型（如 input_audio）原样透传，让服务端按协议明确拒绝
+      blocks.push(p);
+    }
+  }
+  return blocks;
+}
+
+/** 把 OpenAI 风格请求体转换为 Anthropic Messages 请求体（供验收套件复用同一套探测逻辑） */
+function toAnthropicBody(body: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    model: body.model,
+    max_tokens: body.max_tokens ?? body.max_completion_tokens ?? 1024,
+    messages: [] as Record<string, unknown>[],
+  };
+  const messages = out.messages as Record<string, unknown>[];
+  const sysParts: string[] = [];
+  for (const m of (body.messages as Record<string, unknown>[]) ?? []) {
+    if (m.role === 'system') {
+      sysParts.push(String(m.content ?? ''));
+      continue;
+    }
+    if (m.role === 'tool') {
+      messages.push({
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: m.tool_call_id || '',
+            content: m.content ?? '',
+          },
+        ],
+      });
+      continue;
+    }
+    if (m.role === 'assistant' && Array.isArray(m.tool_calls) && (m.tool_calls as unknown[]).length) {
+      const blocks: Record<string, unknown>[] = [];
+      if (m.content) blocks.push({ type: 'text', text: m.content });
+      for (const t of m.tool_calls as { id?: string; name?: string; function?: { name?: string }; arguments?: string }[]) {
+        let input: unknown = {};
+        try {
+          input = JSON.parse(t.arguments || '{}');
+        } catch {
+          input = {};
+        }
+        blocks.push({ type: 'tool_use', id: t.id || 'call_1', name: t.name ?? t.function?.name, input });
+      }
+      messages.push({ role: 'assistant', content: blocks });
+      continue;
+    }
+    messages.push({ role: m.role, content: anthConvertContent(m.content) });
+  }
+  if (sysParts.length) out.system = sysParts.join('\n\n');
+  if (typeof body.temperature === 'number') out.temperature = body.temperature;
+  if (body.stream === true) out.stream = true;
+  if (Array.isArray(body.tools)) {
+    out.tools = (body.tools as Record<string, unknown>[]).map((t) => {
+      const fn = (t.function ?? t) as Record<string, unknown>;
+      return {
+        name: fn.name,
+        description: fn.description ?? '',
+        input_schema: fn.parameters ?? fn.input_schema ?? { type: 'object' },
+      };
+    });
+  }
+  const ch = body.tool_choice;
+  if (ch !== undefined) {
+    if (ch === 'auto') out.tool_choice = { type: 'auto' };
+    else if (ch === 'none') out.tool_choice = { type: 'none' };
+    else if (ch === 'required') out.tool_choice = { type: 'any' };
+    else if ((ch as Record<string, unknown>)?.type === 'function') {
+      out.tool_choice = { type: 'tool', name: ((ch as { function?: { name?: string } }).function ?? {}).name };
+    }
+  }
+  return out;
+}
+
+/** 发起一次原始请求（按端点格式自动选择 /chat/completions 或 /messages） */
 export async function rawChat(cfg: EndpointConfig, opts: RawOptions): Promise<RawResult> {
   const res = emptyRaw();
   const started = performance.now();
@@ -116,11 +242,16 @@ export async function rawChat(cfg: EndpointConfig, opts: RawOptions): Promise<Ra
     else opts.signal.addEventListener('abort', onAbort, { once: true });
   }
 
-  const payload = opts.rawBody ?? JSON.stringify(opts.body ?? {});
+  const anthropic = cfg.format === 'anthropic';
+  // rawBody 字节级用例仅用于 OpenAI 协议的 KVV 套件；Anthropic 格式下 rawBody 不适用
+  const payload = anthropic
+    ? JSON.stringify(toAnthropicBody(opts.body ?? {}))
+    : (opts.rawBody ?? JSON.stringify(opts.body ?? {}));
   const wantsStream = /"stream"\s*:\s*true/.test(payload);
+  const path = anthropic ? '/messages' : '/chat/completions';
 
   try {
-    const resp = await fetch(resolveUrl(cfg, '/chat/completions'), {
+    const resp = await fetch(resolveUrl(cfg, path), {
       method: 'POST',
       headers: buildHeaders(cfg),
       body: payload,
@@ -132,7 +263,9 @@ export async function rawChat(cfg: EndpointConfig, opts: RawOptions): Promise<Ra
     res.text = text.slice(0, 4000);
 
     if (wantsStream && resp.ok) {
-      accumulate(parseSSE(text), res);
+      const chunks = parseSSE(text);
+      if (anthropic) accumulateAnthropic(chunks, res);
+      else accumulate(chunks, res);
       // 流式响应没有完整 JSON，json 留空
     } else {
       try {
@@ -141,24 +274,44 @@ export async function rawChat(cfg: EndpointConfig, opts: RawOptions): Promise<Ra
         res.json = null;
       }
       if (res.json) {
-        const msg = res.json?.choices?.[0]?.message ?? {};
-        res.content = typeof msg.content === 'string' ? msg.content : '';
-        res.reasoning = msg.reasoning_content ?? msg.reasoning ?? '';
-        res.finishReason = res.json?.choices?.[0]?.finish_reason ?? '';
-        for (const tc of msg.tool_calls ?? []) {
-          res.toolCalls.push({
-            id: tc.id ?? '',
-            name: tc.function?.name ?? '',
-            arguments:
-              typeof tc.function?.arguments === 'string'
-                ? tc.function.arguments
-                : JSON.stringify(tc.function?.arguments ?? {}),
-          });
-        }
-        const usage = res.json?.usage ?? res.json?.choices?.[0]?.usage ?? null;
-        if (usage) {
-          res.usage = usage;
-          if (typeof usage.prompt_tokens === 'number') res.promptTokens = usage.prompt_tokens;
+        if (anthropic) {
+          for (const b of res.json?.content ?? []) {
+            if (b?.type === 'text') res.content += b.text ?? '';
+            else if (b?.type === 'thinking') res.reasoning += b.thinking ?? '';
+            else if (b?.type === 'tool_use') {
+              res.toolCalls.push({
+                id: b.id ?? '',
+                name: b.name ?? '',
+                arguments: JSON.stringify(b.input ?? {}),
+              });
+            }
+          }
+          res.finishReason = res.json?.stop_reason ?? '';
+          const usage = res.json?.usage ?? null;
+          if (usage) {
+            res.usage = usage;
+            if (typeof usage.input_tokens === 'number') res.promptTokens = usage.input_tokens;
+          }
+        } else {
+          const msg = res.json?.choices?.[0]?.message ?? {};
+          res.content = typeof msg.content === 'string' ? msg.content : '';
+          res.reasoning = msg.reasoning_content ?? msg.reasoning ?? '';
+          res.finishReason = res.json?.choices?.[0]?.finish_reason ?? '';
+          for (const tc of msg.tool_calls ?? []) {
+            res.toolCalls.push({
+              id: tc.id ?? '',
+              name: tc.function?.name ?? '',
+              arguments:
+                typeof tc.function?.arguments === 'string'
+                  ? tc.function.arguments
+                  : JSON.stringify(tc.function?.arguments ?? {}),
+            });
+          }
+          const usage = res.json?.usage ?? res.json?.choices?.[0]?.usage ?? null;
+          if (usage) {
+            res.usage = usage;
+            if (typeof usage.prompt_tokens === 'number') res.promptTokens = usage.prompt_tokens;
+          }
         }
       }
     }

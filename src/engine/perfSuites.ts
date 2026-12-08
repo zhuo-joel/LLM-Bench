@@ -2,6 +2,7 @@
 
 import { chat, estimateMessagesTokens, estimateTokens } from '../lib/client';
 import { buildStats, errorBreakdown, fmtMs, fmtNum, fmtPct, fmtRate, throughputOf } from '../lib/stats';
+import { renderVisionFixture } from '../kvv/vision';
 import type {
   CapacityProfileSummary,
   CapacitySummary,
@@ -1561,6 +1562,240 @@ const ctxCapacity: PerfSuiteDef = {
   },
 };
 
+/* ============================== QPS 定额压测（双场景） ============================== */
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+interface QpsPhaseResult {
+  records: RequestRecord[];
+  sent: number;
+  wallMs: number;
+}
+
+/**
+ * 开环（open-loop）发压：按发送时刻表以固定 QPS 派发请求，
+ * 不等待响应即继续发送（在途数受 maxInFlight 保护），结束后排空全部在途请求。
+ */
+async function dispatchPhase(
+  ctx: PerfSuiteContext,
+  o: {
+    phaseId: string;
+    phaseName: string;
+    qps: number;
+    durationMs: number;
+    maxInFlight: number;
+    maxTokens: number;
+    makeMessages: (i: number) => ChatMessage[];
+  },
+): Promise<QpsPhaseResult> {
+  const records: RequestRecord[] = [];
+  const interval = 1000 / o.qps;
+  const start = performance.now();
+  const endAt = start + o.durationMs;
+  const inflight = new Set<Promise<void>>();
+  let sent = 0;
+  while (performance.now() < endAt && !ctx.signal.aborted) {
+    const scheduleAt = start + sent * interval;
+    const waitMs = scheduleAt - performance.now();
+    if (waitMs > 0) await sleepMs(waitMs);
+    if (performance.now() >= endAt) break;
+    if (inflight.size >= o.maxInFlight) {
+      await Promise.race([...inflight]);
+      continue;
+    }
+    const i = sent++;
+    const p = oneRequest(ctx, {
+      suiteId: 'qps-bench',
+      label: `${o.phaseName}#${i}`,
+      concurrency: inflight.size + 1,
+      index: i,
+      messages: o.makeMessages(i),
+      maxTokens: o.maxTokens,
+      profileId: o.phaseId,
+      profileName: o.phaseName,
+    })
+      .then((rec) => {
+        records.push(rec);
+        inflight.delete(p);
+      })
+      .catch(() => {
+        inflight.delete(p);
+      });
+    inflight.add(p);
+  }
+  // 排空：等待全部在途请求响应结束（TPM 包含收尾，不含预热）
+  await Promise.all([...inflight]);
+  return { records, sent, wallMs: performance.now() - start };
+}
+
+/**
+ * QPS 定额压测（双场景）：参照 Kimi 专用压测模型。
+ * 半速 QPS 预热并等待全部响应完成（不计正式统计）→ 有缓存（重复前缀）正式发压 →
+ * 串行无缓存（唯一前缀）短时发压。TPM 从正式请求开始算到最后响应结束。
+ */
+const qpsBench: PerfSuiteDef = {
+  id: 'qps-bench',
+  name: 'QPS 定额压测（双场景）',
+  desc: '开环 QPS 发压：半速预热排空后，有缓存（重复前缀）与无缓存（唯一前缀）两组场景独立展示。TPM 从正式请求开始算到最后响应结束（含收尾、不含预热）；正文为空仅警告不判失败。',
+  estimate: (p) =>
+    Math.ceil((p.qpsTarget / 2) * p.qpsWarmupSec + p.qpsTarget * (p.qpsDurationSec + p.qpsNoCacheDurationSec)),
+  async run(ctx) {
+    const startedAt = Date.now();
+    const notes: string[] = [];
+    const p = ctx.params;
+
+    // 预热阶段（半速 QPS，不计正式统计，结束后排空）
+    const warmupQps = p.qpsTarget / 2;
+    let warmup: QpsPhaseResult | null = null;
+    if (p.qpsWarmupSec > 0) {
+      ctx.log(`QPS 定额压测：预热中（${warmupQps} QPS × ${p.qpsWarmupSec}s，不计正式统计）…`);
+      const warmupContext = buildLongContext(p.qpsInputTokens);
+      warmup = await dispatchPhase(ctx, {
+        phaseId: 'warmup',
+        phaseName: '预热',
+        qps: warmupQps,
+        durationMs: p.qpsWarmupSec * 1000,
+        maxInFlight: p.qpsMaxInFlight,
+        maxTokens: p.qpsOutputTokens,
+        makeMessages: () => [
+          { role: 'user', content: `以下是一段材料：\n\n${warmupContext}\n\n请找出文中出现的订单编号，只输出编号本身。` },
+        ],
+      });
+      notes.push(`预热 ${warmup.sent} 个请求（半速 ${warmupQps} QPS × ${p.qpsWarmupSec}s）已全部排空，不计正式统计。`);
+    }
+
+    // 有缓存场景：完全相同的请求内容，重复前缀命中缓存
+    const cachedContext = buildLongContext(p.qpsInputTokens);
+
+    // 视频（图片）混入：仅 OpenAI 协议且占比 >0 时混入有缓存组；渲染失败或协议不支持时强制 0%
+    let videoPct = 0;
+    let imageDataUrl: string | null = null;
+    if (p.qpsVideoPct > 0 && ctx.cfg.format === 'openai') {
+      try {
+        imageDataUrl = await renderVisionFixture(128, 128);
+        videoPct = p.qpsVideoPct;
+      } catch {
+        notes.push('图片夹具在当前环境无法渲染（非浏览器环境），视频占比强制为 0%。');
+      }
+    } else if (p.qpsVideoPct > 0) {
+      notes.push('当前协议/渠道不支持图片输入，视频占比强制为 0%。');
+    }
+
+    ctx.log(`QPS 定额压测：有缓存场景正式发压（${p.qpsTarget} QPS × ${p.qpsDurationSec}s）…`);
+    const cached = await dispatchPhase(ctx, {
+      phaseId: 'cached',
+      phaseName: '有缓存',
+      qps: p.qpsTarget,
+      durationMs: p.qpsDurationSec * 1000,
+      maxInFlight: p.qpsMaxInFlight,
+      maxTokens: p.qpsOutputTokens,
+      makeMessages: (i) => {
+        const parts: Record<string, unknown>[] = [];
+        if (imageDataUrl && videoPct > 0 && i % Math.max(1, Math.round(100 / videoPct)) === 0) {
+          parts.push({ type: 'image_url', image_url: { url: imageDataUrl } });
+        }
+        parts.push({
+          type: 'text',
+          text: `以下是一段材料：\n\n${cachedContext}\n\n请找出文中出现的订单编号，只输出编号本身。`,
+        });
+        // ChatMessage.content 类型为 string，OpenAI parts 数组在运行时透传给客户端序列化
+        return [{ role: 'user', content: parts as unknown as string }];
+      },
+    });
+
+    // 无缓存场景：每个请求带唯一前缀破坏缓存命中，不预热
+    const nocacheContext = buildLongContext(p.qpsInputTokens);
+    ctx.log(`QPS 定额压测：无缓存场景短时发压（${p.qpsTarget} QPS × ${p.qpsNoCacheDurationSec}s，不预热）…`);
+    const nocache = await dispatchPhase(ctx, {
+      phaseId: 'nocache',
+      phaseName: '无缓存',
+      qps: p.qpsTarget,
+      durationMs: p.qpsNoCacheDurationSec * 1000,
+      maxInFlight: p.qpsMaxInFlight,
+      maxTokens: p.qpsOutputTokens,
+      makeMessages: (i) => [
+        {
+          role: 'user',
+          content: `【唯一批次 ${nonce()}-${i}】\n\n以下是一段材料：\n\n${nocacheContext}\n\n请找出文中出现的订单编号，只输出编号本身。`,
+        },
+      ],
+    });
+
+    // 汇总（正式记录 = 有缓存 + 无缓存，预热不进入统计）
+    const records = [...cached.records, ...nocache.records];
+    const phaseRows: (string | number)[][] = [];
+    const summarize = (phase: QpsPhaseResult, name: string) => {
+      const ok = phase.records.filter((r) => r.ok);
+      const emptyWarn = ok.filter((r) => !r.content.trim() && !r.reasoning.trim()).length;
+      const s = buildStats(phase.records, (r) => r.totalMs);
+      const tp = throughputOf(phase.records, phase.wallMs);
+      const actualQps = phase.wallMs > 0 ? phase.sent / (phase.wallMs / 1000) : 0;
+      return { s, tp, emptyWarn, actualQps, name };
+    };
+    const cachedS = summarize(cached, '有缓存');
+    const nocacheS = summarize(nocache, '无缓存');
+    const floor = p.qpsStandardTpm > 0 ? p.qpsStandardTpm * 0.5 : null;
+    const verdict = (tpm: number) =>
+      floor == null ? '未判定' : tpm >= floor ? '达标' : '低于下限';
+    for (const x of [cachedS, nocacheS]) {
+      phaseRows.push([
+        x.name,
+        `${x.s.ok}/${x.s.count}`,
+        fmtPct(x.s.successRate, 0),
+        x.emptyWarn,
+        fmtNum(x.actualQps),
+        fmtRate(x.tp.tpm),
+        fmtMs(x.s.p95),
+        verdict(x.tp.tpm),
+      ]);
+    }
+    const table: PerfTable = {
+      title: '双场景压测结果（TPM 含收尾、不含预热）',
+      columns: ['场景', '成功/发起', '成功率', '空响应警告', '实测 QPS', 'TPM', 'P95', '判定'],
+      rows: phaseRows,
+    };
+    const kpis = [
+      { label: '有缓存 TPM', value: fmtRate(cachedS.tp.tpm), sub: `实测 ${fmtNum(cachedS.actualQps)} QPS` },
+      { label: '无缓存 TPM', value: fmtRate(nocacheS.tp.tpm), sub: `实测 ${fmtNum(nocacheS.actualQps)} QPS` },
+      {
+        label: '低档容量验收下限',
+        value: floor == null ? '未设定标准' : fmtRate(floor),
+        sub: floor == null ? '在参数中填写该型号标准 TPM 后判定' : `标准的 50%（标准 ${fmtRate(p.qpsStandardTpm)}）`,
+      },
+      { label: '预热请求（不计统计）', value: String(warmup?.sent ?? 0) },
+    ];
+    const charts = [
+      {
+        title: '双场景 TPM 对比',
+        unit: 'TPM',
+        categories: ['有缓存', '无缓存'],
+        series: [
+          { name: '实测 TPM', values: [cachedS.tp.tpm, nocacheS.tp.tpm] },
+          ...(floor != null ? [{ name: '验收下限（50% 标准）', values: [floor, floor] }] : []),
+        ],
+      },
+    ];
+
+    const totalEmpty = cachedS.emptyWarn + nocacheS.emptyWarn;
+    if (totalEmpty > 0) {
+      notes.push(`有 ${totalEmpty} 个成功响应正文与思考均为空，按规则仅警告不判失败；已检查 HTTP 状态与响应完整性。`);
+    }
+    notes.push(
+      `无缓存场景为 ${p.qpsNoCacheDurationSec}s 短时压测，结果包含收尾，不等同于一分钟持续容量验证，不按时长减半 TPM 标准。`,
+    );
+    if (floor != null && (cachedS.tp.tpm < floor || nocacheS.tp.tpm < floor)) {
+      notes.push('存在场景低于低档容量验收下限（标准 TPM 的 50%）；本档通过不能替代 20 QPS 正式准入。');
+    }
+    const errs = errorBreakdown(records);
+    if (errs.length) {
+      notes.push(`错误分布：${errs.map((e) => `${e.label} × ${e.count}`).join('，')}。`);
+    }
+    return finish(this, records, startedAt, { table, kpis, charts, notes });
+  },
+};
+
 export const PERF_SUITES: PerfSuiteDef[] = [
   baseline,
   concurrency,
@@ -1569,6 +1804,7 @@ export const PERF_SUITES: PerfSuiteDef[] = [
   longContext,
   contextProbe,
   ctxCapacity,
+  qpsBench,
   longTask,
   stability,
 ];

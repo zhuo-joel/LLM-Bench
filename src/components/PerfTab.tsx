@@ -3,7 +3,7 @@
 import { useMemo } from 'react';
 import { Activity, Play, Square } from 'lucide-react';
 import { LOAD_PROFILES, PERF_SUITES, totalEstimatedRequests } from '../engine/perfSuites';
-import { summarizeRecords, fmtMs, fmtNum, fmtPct } from '../lib/stats';
+import { summarizeRecords, fmtMs, fmtNum, fmtPct, fmtRate } from '../lib/stats';
 import type { PerfParams, RequestRecord } from '../types';
 import { Badge, Button, Card, Field, inputCls, ProgressBar, SectionTitle, Toggle } from './ui';
 
@@ -430,6 +430,118 @@ export function PerfTab({
             ⚠️ 超长上下文探测的 token 消耗非常大：1M tokens 的输入 × 每级 {params.ctxProbeRequestsPerLevel}{' '}
             个请求 × 最多 {Math.floor(Math.log2(Math.max(1, params.ctxProbeMaxConcurrency) / Math.max(1, params.ctxProbeStartConcurrency))) + 1}{' '}
             级，单阶梯最高可能消耗数千万 tokens。请确认额度充足，或删减阶梯后再运行。
+          </p>
+        </div>
+
+        <div className="mt-5 border-t border-slate-100 pt-4">
+          <SectionTitle
+            title="QPS 定额压测（双场景）"
+            desc="开环 QPS 发压：半速预热排空后，有缓存（重复前缀）与无缓存（唯一前缀）两组场景独立展示，TPM 含收尾不含预热"
+          />
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <Field label="目标 QPS" hint="按时刻表开环发送，无缓存组同速率">
+              <input
+                className={inputCls}
+                type="number"
+                min={0.1}
+                step={0.5}
+                disabled={running}
+                value={params.qpsTarget}
+                onChange={(e) => set('qpsTarget', Math.max(0.1, Number(e.target.value)))}
+              />
+            </Field>
+            <Field label="输入预算（tokens）" hint="默认 64000（64K 输入）">
+              <input
+                className={inputCls}
+                type="number"
+                min={100}
+                step={1000}
+                disabled={running}
+                value={params.qpsInputTokens}
+                onChange={(e) => set('qpsInputTokens', Math.max(100, Number(e.target.value)))}
+              />
+            </Field>
+            <Field label="生成预算（tokens）" hint="含思考预算，默认 128">
+              <input
+                className={inputCls}
+                type="number"
+                min={1}
+                disabled={running}
+                value={params.qpsOutputTokens}
+                onChange={(e) => set('qpsOutputTokens', Math.max(1, Number(e.target.value)))}
+              />
+            </Field>
+            <Field label="预热时长（秒）" hint="按一半 QPS 发送，排空后才开始正式发压">
+              <input
+                className={inputCls}
+                type="number"
+                min={0}
+                max={300}
+                disabled={running}
+                value={params.qpsWarmupSec}
+                onChange={(e) => set('qpsWarmupSec', Math.max(0, Number(e.target.value)))}
+              />
+            </Field>
+            <Field label="有缓存时长（秒）" hint="正式发压，默认 60">
+              <input
+                className={inputCls}
+                type="number"
+                min={1}
+                max={600}
+                disabled={running}
+                value={params.qpsDurationSec}
+                onChange={(e) => set('qpsDurationSec', Math.max(1, Number(e.target.value)))}
+              />
+            </Field>
+            <Field label="无缓存时长（秒）" hint="短时压测不预热，默认 30">
+              <input
+                className={inputCls}
+                type="number"
+                min={0}
+                max={600}
+                disabled={running}
+                value={params.qpsNoCacheDurationSec}
+                onChange={(e) => set('qpsNoCacheDurationSec', Math.max(0, Number(e.target.value)))}
+              />
+            </Field>
+            <Field label="最大在途" hint="在途请求数保护上限，默认 500">
+              <input
+                className={inputCls}
+                type="number"
+                min={1}
+                max={5000}
+                disabled={running}
+                value={params.qpsMaxInFlight}
+                onChange={(e) => set('qpsMaxInFlight', Math.max(1, Number(e.target.value)))}
+              />
+            </Field>
+            <Field label="标准 TPM（验收判定）" hint="低档验收下限 = 标准的 50%；0 表示不判定">
+              <input
+                className={inputCls}
+                type="number"
+                min={0}
+                step={10000}
+                disabled={running}
+                value={params.qpsStandardTpm}
+                onChange={(e) => set('qpsStandardTpm', Math.max(0, Number(e.target.value)))}
+              />
+            </Field>
+            <Field label="视频占比（%）" hint="混入有缓存组；不支持图片的渠道强制为 0%">
+              <input
+                className={inputCls}
+                type="number"
+                min={0}
+                max={100}
+                disabled={running}
+                value={params.qpsVideoPct}
+                onChange={(e) => set('qpsVideoPct', Math.min(100, Math.max(0, Number(e.target.value))))}
+              />
+            </Field>
+          </div>
+          <p className="mt-2 text-[11px] text-amber-600">
+            ⚠️ 64K 输入 × {params.qpsTarget} QPS 会持续消耗大量 tokens：有缓存 {params.qpsDurationSec}s 约{' '}
+            {fmtRate(params.qpsInputTokens * params.qpsTarget * params.qpsDurationSec)} 输入 tokens。
+            请确认额度充足后再运行。
           </p>
         </div>
 

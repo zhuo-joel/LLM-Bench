@@ -150,6 +150,24 @@ export interface PerfParams {
   ctxProbeSlaMs: number;
   /** 上下文×并发探测达标线：最低成功率（%） */
   ctxProbeMinSuccess: number;
+  /** QPS 定额压测：目标发送速率（请求/秒），按时刻表开环发压 */
+  qpsTarget: number;
+  /** QPS 定额压测：单请求输入预算（tokens，默认 64K） */
+  qpsInputTokens: number;
+  /** QPS 定额压测：生成预算（tokens，含思考，默认 128） */
+  qpsOutputTokens: number;
+  /** QPS 定额压测：预热时长（秒），按一半 QPS 发送且不计正式统计 */
+  qpsWarmupSec: number;
+  /** QPS 定额压测：有缓存场景正式发压时长（秒，默认 60） */
+  qpsDurationSec: number;
+  /** QPS 定额压测：无缓存场景短时发压时长（秒，默认 30，不预热） */
+  qpsNoCacheDurationSec: number;
+  /** QPS 定额压测：最大在途请求数 */
+  qpsMaxInFlight: number;
+  /** QPS 定额压测：该型号标准 TPM（用于低档容量验收判定，下限为标准的 50%；0 表示不判定） */
+  qpsStandardTpm: number;
+  /** QPS 定额压测：有缓存场景混入图片的请求占比（%，不支持图片的渠道强制为 0） */
+  qpsVideoPct: number;
 }
 
 export interface PerfTable {

@@ -49,6 +49,16 @@ const params: PerfParams = {
   ctxProbeRequestsPerLevel: 2,
   ctxProbeSlaMs: 15000,
   ctxProbeMinSuccess: 95,
+  // QPS 定额压测用小参数验证双场景调度，避免长耗时
+  qpsTarget: 4,
+  qpsInputTokens: 1000,
+  qpsOutputTokens: 64,
+  qpsWarmupSec: 2,
+  qpsDurationSec: 3,
+  qpsNoCacheDurationSec: 2,
+  qpsMaxInFlight: 50,
+  qpsStandardTpm: 0,
+  qpsVideoPct: 0,
 };
 
 let failures = 0;
@@ -139,6 +149,15 @@ async function main() {
     !!lt?.longTask && lt.longTask.inputMaxTokens > 0 && lt.longTask.outputTokens > 0,
     lt?.longTask
       ? `最长输入 ${lt.longTask.inputMaxTokens} tokens 预填充 ${lt.longTask.inputPrefillTps.toFixed(0)} tok/s；长输出 ${lt.longTask.outputTokens} tokens，${lt.longTask.outputTps.toFixed(1)} tok/s，衰减 ${lt.longTask.outputDecayPct.toFixed(1)}%`
+      : '无',
+  );
+  const qb = suites.find((s) => s.id === 'qps-bench');
+  const qbScenes = qb?.records.map((r) => r.profileId).filter((v, i, a) => a.indexOf(v) === i) ?? [];
+  check(
+    'QPS 定额压测双场景产出（有缓存/无缓存独立统计）',
+    !!qb && qb.records.length > 0 && qb.records.every((r) => r.ok) && qbScenes.length === 2,
+    qb
+      ? `场景 ${qbScenes.join('+')}，共 ${qb.records.length} 请求，成功率 ${qb.total.successRate.toFixed(0)}%`
       : '无',
   );
 

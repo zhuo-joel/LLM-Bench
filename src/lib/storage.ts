@@ -73,6 +73,16 @@ export const DEFAULT_PERF_PARAMS: PerfParams = {
   ctxProbeRequestsPerLevel: 2,
   ctxProbeSlaMs: 30000,
   ctxProbeMinSuccess: 95,
+  // QPS 定额压测（双场景）：64K 输入 + 128 tokens 生成预算（含思考），10 QPS，在途 500
+  qpsTarget: 10,
+  qpsInputTokens: 64000,
+  qpsOutputTokens: 128,
+  qpsWarmupSec: 10,
+  qpsDurationSec: 60,
+  qpsNoCacheDurationSec: 30,
+  qpsMaxInFlight: 500,
+  qpsStandardTpm: 0,
+  qpsVideoPct: 0,
 };
 
 export const DEFAULT_FUNC_PARAMS: FuncParams = {
@@ -178,6 +188,33 @@ export function loadPerfParams(): PerfParams {
   }
   if (!Number.isFinite(p.ctxProbeMinSuccess) || p.ctxProbeMinSuccess <= 0) {
     p.ctxProbeMinSuccess = DEFAULT_PERF_PARAMS.ctxProbeMinSuccess;
+  }
+  if (!Number.isFinite(p.qpsTarget) || p.qpsTarget < 0.1) {
+    p.qpsTarget = DEFAULT_PERF_PARAMS.qpsTarget;
+  }
+  if (!Number.isFinite(p.qpsInputTokens) || p.qpsInputTokens < 100) {
+    p.qpsInputTokens = DEFAULT_PERF_PARAMS.qpsInputTokens;
+  }
+  if (!Number.isFinite(p.qpsOutputTokens) || p.qpsOutputTokens < 1) {
+    p.qpsOutputTokens = DEFAULT_PERF_PARAMS.qpsOutputTokens;
+  }
+  if (!Number.isFinite(p.qpsWarmupSec) || p.qpsWarmupSec < 0) {
+    p.qpsWarmupSec = DEFAULT_PERF_PARAMS.qpsWarmupSec;
+  }
+  if (!Number.isFinite(p.qpsDurationSec) || p.qpsDurationSec < 1) {
+    p.qpsDurationSec = DEFAULT_PERF_PARAMS.qpsDurationSec;
+  }
+  if (!Number.isFinite(p.qpsNoCacheDurationSec) || p.qpsNoCacheDurationSec < 0) {
+    p.qpsNoCacheDurationSec = DEFAULT_PERF_PARAMS.qpsNoCacheDurationSec;
+  }
+  if (!Number.isFinite(p.qpsMaxInFlight) || p.qpsMaxInFlight < 1) {
+    p.qpsMaxInFlight = DEFAULT_PERF_PARAMS.qpsMaxInFlight;
+  }
+  if (!Number.isFinite(p.qpsStandardTpm) || p.qpsStandardTpm < 0) {
+    p.qpsStandardTpm = DEFAULT_PERF_PARAMS.qpsStandardTpm;
+  }
+  if (!Number.isFinite(p.qpsVideoPct) || p.qpsVideoPct < 0 || p.qpsVideoPct > 100) {
+    p.qpsVideoPct = DEFAULT_PERF_PARAMS.qpsVideoPct;
   }
   return p;
 }

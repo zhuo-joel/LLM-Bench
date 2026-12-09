@@ -15,7 +15,7 @@ import type {
   ScoreContext,
   ToolCall,
 } from '../types';
-import { casePrompt } from './funcCases';
+import { casePrompt, localizeCase } from './funcCases';
 import { PERF_SUITES } from './perfSuites';
 import { buildFindings, computeScore } from '../lib/scoring';
 import { sloOf } from '../lib/stats';
@@ -77,7 +77,9 @@ async function judgeScore(
   }
 }
 
-export async function runFuncCase(c: FuncCase, ctx: FuncRunContext): Promise<FuncResult> {
+export async function runFuncCase(rawCase: FuncCase, ctx: FuncRunContext): Promise<FuncResult> {
+  // 按界面语言本地化用例（题目/名称/描述），scorer 内部用 isEn() 切换断言期望
+  const c = localizeCase(rawCase);
   const cfg = ctx.cfg;
   const result: FuncResult = {
     caseId: c.id,
@@ -235,13 +237,14 @@ export async function runFuncCases(
       const i = next++;
       if (i >= cases.length) return;
       const c = cases[i];
-      ctx.log(`功能测试：${c.name}（${c.category}）`);
+      const lc = localizeCase(c);
+      ctx.log(`功能测试：${lc.name}（${lc.category}）`);
       const r = await runFuncCase(c, ctx);
       results[i] = r;
       done++;
       ctx.onResult?.(r, done, cases.length);
       ctx.log(
-        `${c.name}：${r.ok ? `得分 ${(r.score * 100).toFixed(0)}% —— ${r.detail}` : `失败 —— ${r.error}`}`,
+        `${lc.name}：${r.ok ? `得分 ${(r.score * 100).toFixed(0)}% —— ${r.detail}` : `失败 —— ${r.error}`}`,
         !r.ok ? 'error' : r.passed ? 'success' : 'warn',
       );
     }

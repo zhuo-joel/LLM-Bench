@@ -371,6 +371,16 @@ export interface FuncCase {
   temperature?: number;
   /** 需要裁判模型打分的主观题 */
   judge?: { rubric: string };
+  /** 英文版（随界面语言切换；题目是语言相关测试时，prompt 与断言期望需配套为英文等价） */
+  en?: {
+    name: string;
+    desc: string;
+    prompt?: string;
+    turns?: string[];
+    rubric?: string;
+    /** 英文版动态提示词生成（对应 makePrompt） */
+    makePrompt?: () => string;
+  };
   scorer: (ctx: ScoreContext) => ScoreResult | Promise<ScoreResult>;
 }
 

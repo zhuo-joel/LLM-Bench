@@ -4,7 +4,7 @@
 // MANUAL 无法自动探测、需人工确认（不等于通过也不等于失败）· INFRA 网络/服务端错误无法判断。
 
 import { rawChat, thinkingExtraBody } from '../kvv/raw';
-import type { RawResult, ThinkMode } from '../kvv/raw';
+import type { RawResult, ThinkMode, Effort } from '../kvv/raw';
 import { renderVisionFixture } from '../kvv/vision';
 import type { EndpointConfig, LogLevel } from '../types';
 
@@ -402,6 +402,45 @@ async function suiteResponseIntegrity(ctx: AccRunContext): Promise<AccSuiteResul
     expect: 'finish_reason ∈ stop/length/tool_calls 等且 content 非空',
     got: `finish_reason=${r.finishReason || '(空)'}`,
   });
+
+  // finish_reason 空串不变量（空 = 无法区分正常收尾与截断，属异常）
+  push(sc, {
+    id: 'integrity.finish-not-empty',
+    name: 'finish_reason 不得为空字符串（空 = 异常）',
+    status: r.finishReason === '' ? 'fail' : 'pass',
+    detail:
+      r.finishReason === ''
+        ? 'finish_reason 为空字符串，无法区分正常收尾与截断，属异常'
+        : `finish_reason=${r.finishReason}（非空）`,
+    expect: 'finish_reason 非空',
+    got: r.finishReason || '(空串)',
+  });
+
+  // 主动触发截断：小 max_tokens 让长文输出被截断，此时 finish_reason 应为 length
+  if (!sc.ctx.signal.aborted) {
+    const tr = await call(sc, {
+      ...baseBody(sc),
+      messages: [{ role: 'user', content: '写一篇 2000 字的散文，主题：雨。' }],
+      max_tokens: 200,
+    });
+    if (!isInfra(tr) && tr.status === 200) {
+      const comp = tr.usage?.completion_tokens;
+      push(sc, {
+        id: 'integrity.finish-truncation',
+        name: '输出被 max_tokens 截断时 finish_reason=length',
+        status: tr.finishReason === 'length' ? 'pass' : tr.finishReason === 'stop' ? 'manual' : 'fail',
+        detail:
+          tr.finishReason === 'length'
+            ? `截断正确标识为 length（completion_tokens=${comp ?? '?'}）`
+            : tr.finishReason === 'stop'
+              ? `max_tokens=200 时仍正常 stop（completion=${comp ?? '?'}），可能输出未被截断，无法验证截断路径`
+              : `截断时 finish_reason=${tr.finishReason || '(空)'}，应为 length`,
+        expect: '截断时 finish_reason=length',
+        got: tr.finishReason || '(空)',
+        durationMs: tr.totalMs,
+      });
+    }
+  }
 
   return finish(sc, started, 'response-integrity', '返回内容正确性', '无重复字段、关键字段非空、无乱码/训练数据泄漏', '返回内容的正确性');
 }
@@ -1022,6 +1061,44 @@ async function suiteThinkingEos(ctx: AccRunContext): Promise<AccSuiteResult> {
     });
   }
 
+  // reasoning_effort 三档强度探测：low/high/max 各发一次，验证各档均返回思考过程且思考量随档位变化
+  const effortSizes: Partial<Record<Effort, number>> = {};
+  let effortFail = false;
+  for (const eff of ['low', 'high', 'max'] as Effort[]) {
+    if (sc.ctx.signal.aborted) break;
+    const r = await call(sc, {
+      ...baseBody(sc),
+      messages: [{ role: 'user', content: '证明：根号2 是无理数。' }],
+      max_tokens: 2000,
+      ...thinkingExtraBody(true, style, eff, true),
+    });
+    if (isInfra(r) || r.status !== 200) {
+      effortFail = true;
+      continue;
+    }
+    const rl = r.reasoning.trim().length;
+    effortSizes[eff] = rl;
+    push(sc, {
+      id: `think.effort.${eff}`,
+      name: `思考强度 ${eff}：返回思考过程`,
+      status: rl > 0 ? 'pass' : 'fail',
+      detail: `reasoning_content ${rl} 字符，正文 ${r.content.trim().length} 字符`,
+      expect: '该档位返回非空思考过程',
+      got: `${rl} 字符`,
+      durationMs: r.totalMs,
+    });
+  }
+  const loN = effortSizes.low ?? 0;
+  const maxN = effortSizes.max ?? 0;
+  push(sc, {
+    id: 'think.effort.monotonic',
+    name: '思考量随档位递增（max ≥ low）',
+    status: effortFail ? 'skip' : maxN >= loN ? 'pass' : 'manual',
+    detail: `思考字符数 low=${effortSizes.low ?? '-'} / high=${effortSizes.high ?? '-'} / max=${effortSizes.max ?? '-'}（档位越高思考量应越大）`,
+    expect: 'max 档思考量不低于 low 档',
+    got: `low=${loN} max=${maxN}`,
+  });
+
   return finish(sc, started, 'thinking-eos', '思考开关与 EOS 抑制', '思考可开可关；复杂推理过程中不被 EOS 提前截断（与原厂一致）', '模型思考过程 EOS 抑制机制');
 }
 
@@ -1041,11 +1118,24 @@ function cachedTokensOf(r: RawResult): number {
   return v;
 }
 
+/** 抽取缓存写入 token 数（一次性费用字段）：cache_creation_input_tokens / cache_write_tokens */
+function cacheWriteTokensOf(r: RawResult): number {
+  const u = r.usage;
+  if (!u || typeof u !== 'object') return 0;
+  const d = u.prompt_tokens_details;
+  const v =
+    (typeof u.cache_creation_input_tokens === 'number' && u.cache_creation_input_tokens) ||
+    (typeof u.cache_write_tokens === 'number' && u.cache_write_tokens) ||
+    (typeof d?.cache_write_tokens === 'number' && d.cache_write_tokens) ||
+    0;
+  return v;
+}
+
 async function suiteCacheProbe(ctx: AccRunContext): Promise<AccSuiteResult> {
   const sc: SuiteCtx = { ctx, suiteId: 'cache-probe', checks: [], notes: [] };
   const started = Date.now();
 
-  // 构造约 1200 tokens 的固定前缀，重复两次以探测缓存命中
+  // 构造约 1200 tokens 的固定前缀，重复探测以统计缓存命中率
   const seed = '评测缓存探测前缀：大模型供应商接入验收统一标准测试材料。';
   const longPrefix = seed.repeat(60);
   const body = {
@@ -1056,8 +1146,26 @@ async function suiteCacheProbe(ctx: AccRunContext): Promise<AccSuiteResult> {
     max_tokens: 64,
     temperature: 0,
   };
+  const FIN = () => finish(sc, started, 'cache-probe', 'Cache 能力支持', '自动/显式缓存、TTL 与设置方式、response 中 cached token 获取方式（与原厂一致）', 'Cache 能力支持');
 
-  const r1 = await call(sc, body);
+  // 探测显式缓存 TTL 参数（prompt_cache_options，Kimi 系支持）是否被接受；不接受则后续不带该字段
+  const ttlProbe = await call(sc, { ...body, prompt_cache_options: { ttl: '5m' }, max_tokens: 16 });
+  const ttlAccepted = ttlProbe.status === 200;
+  push(sc, {
+    id: 'cache.ttl_accept',
+    name: '显式缓存 TTL 参数（prompt_cache_options 5m/1h）被接受',
+    status: ttlAccepted ? 'pass' : isInfra(ttlProbe) ? 'infra_error' : 'skip',
+    detail: ttlAccepted
+      ? '端点接受 prompt_cache_options TTL 参数（5m 档）'
+      : `端点不接受 prompt_cache_options（HTTP ${ttlProbe.status}），后续探测改用自动缓存`,
+    expect: '支持显式缓存 TTL 设置（Kimi 系）',
+    got: `HTTP ${ttlProbe.status}`,
+    durationMs: ttlProbe.totalMs,
+  });
+  const effBody = ttlAccepted ? { ...body, prompt_cache_options: { ttl: '5m' } } : body;
+
+  // 冷启动（写入缓存）
+  const r1 = await call(sc, effBody);
   if (isInfra(r1) || r1.status !== 200) {
     push(sc, {
       id: 'cache.first',
@@ -1067,37 +1175,79 @@ async function suiteCacheProbe(ctx: AccRunContext): Promise<AccSuiteResult> {
       expect: 'HTTP 200',
       durationMs: r1.totalMs,
     });
-    return finish(sc, started, 'cache-probe', 'Cache 能力支持', '自动/显式缓存、TTL 与设置方式、response 中 cached token 获取方式（与原厂一致）', 'Cache 能力支持');
+    return FIN();
   }
+  const write1 = cacheWriteTokensOf(r1);
+  push(sc, {
+    id: 'cache.first',
+    name: '首次请求（写入缓存）',
+    status: 'pass',
+    detail: `冷启动成功，耗时 ${Math.round(r1.totalMs)}ms；缓存写入字段 write=${write1} tokens`,
+    expect: 'HTTP 200',
+    got: `write=${write1}`,
+    durationMs: r1.totalMs,
+  });
+  push(sc, {
+    id: 'cache.write_field',
+    name: '缓存写入字段在场（cache_creation_input_tokens / cache_write_tokens）',
+    status: write1 > 0 ? 'pass' : 'skip',
+    detail: write1 > 0 ? `冷启动写入缓存 ${write1} tokens` : '未观测到缓存写入字段（可能为自动缓存无写入费用字段，或未命中整块）',
+    expect: '返回缓存写入 token 字段',
+    got: `write=${write1}`,
+  });
 
-  const r2 = await call(sc, body);
-  if (isInfra(r2) || r2.status !== 200) {
-    push(sc, {
-      id: 'cache.second',
-      name: '第二次相同请求（探测命中）',
-      status: isInfra(r2) ? 'infra_error' : 'fail',
-      detail: isInfra(r2) ? infraDetail(r2) : `HTTP ${r2.status}`,
-      expect: 'HTTP 200',
-      durationMs: r2.totalMs,
-    });
-    return finish(sc, started, 'cache-probe', 'Cache 能力支持', '自动/显式缓存、TTL 与设置方式、response 中 cached token 获取方式（与原厂一致）', 'Cache 能力支持');
+  // 连续热启动 5 次，统计命中率（cached/prompt）
+  const hits: number[] = [];
+  const hitTokens: number[] = [];
+  let lastHot: RawResult | null = null;
+  for (let i = 0; i < 5; i++) {
+    if (sc.ctx.signal.aborted) break;
+    const r = await call(sc, effBody);
+    if (r.status !== 200 || !r.usage) continue;
+    const pt = typeof r.usage.prompt_tokens === 'number' ? r.usage.prompt_tokens : 0;
+    const cached = cachedTokensOf(r);
+    if (pt > 0) hits.push(cached / pt);
+    hitTokens.push(cached);
+    lastHot = r;
   }
+  const best = hits.length ? Math.max(...hits) : 0;
+  const combined = hits.length ? hits.reduce((a, b) => a + b, 0) / hits.length : 0;
+  const maxHit = hitTokens.length ? Math.max(...hitTokens) : 0;
 
-  const hit = cachedTokensOf(r2);
-  const faster = r1.totalMs > 0 && r2.totalMs < r1.totalMs * 0.7 && r1.totalMs - r2.totalMs > 100;
+  // 命中回显（保留原有判据：回显 cached token 或明显加速）
+  const faster = lastHot != null && r1.totalMs > 0 && lastHot.totalMs < r1.totalMs * 0.7 && r1.totalMs - lastHot.totalMs > 100;
   push(sc, {
     id: 'cache.hit',
     name: 'response 回显 cached token（prompt_tokens_details.cached_tokens 等）',
-    status: hit > 0 ? 'pass' : faster ? 'manual' : 'skip',
-    detail:
-      hit > 0
-        ? `第二次请求回显缓存命中 ${hit} tokens`
-        : faster
-          ? `未回显 cached token 字段，但第二次请求耗时从 ${Math.round(r1.totalMs)}ms 降至 ${Math.round(r2.totalMs)}ms，疑似缓存生效；请人工确认 cached token 的获取方式与 TTL（与原厂一致）`
-          : '两次相同请求未观测到缓存命中字段，也未观测到明显加速；供应商可能未开启缓存，请人工确认',
+    status: maxHit > 0 ? 'pass' : faster ? 'manual' : 'skip',
+    detail: maxHit > 0
+      ? `热启动回显缓存命中，最高 ${maxHit} tokens`
+      : faster
+        ? `未回显 cached token 字段，但热启动明显加速（${Math.round(r1.totalMs)}ms → ${Math.round(lastHot!.totalMs)}ms），疑似缓存生效；请人工确认 cached token 获取方式`
+        : '热启动未观测到缓存命中字段，也未明显加速；供应商可能未开启缓存，请人工确认',
     expect: 'usage 中包含 cached token 字段且 > 0',
-    got: hit > 0 ? `cached=${hit}` : '无 cached 字段',
-    durationMs: r2.totalMs,
+    got: maxHit > 0 ? `cached=${maxHit}` : '无 cached 字段',
+    durationMs: lastHot?.totalMs ?? 0,
+  });
+
+  // 命中率量化（参考准入门槛：最佳 ≥85%，冷热综合 > 80%）
+  push(sc, {
+    id: 'cache.hit_rate',
+    name: '缓存命中率（热启动最高，门槛 ≥85%）',
+    status: !hits.length ? 'skip' : best >= 0.85 ? 'pass' : best > 0 ? 'manual' : 'fail',
+    detail: hits.length
+      ? `热启动命中率：${hits.map((h) => `${Math.round(h * 100)}%`).join(' / ')}，最高 ${(best * 100).toFixed(0)}%`
+      : '热启动未取得 usage，无法统计命中率',
+    expect: '缓存命中率 ≥ 85%',
+    got: hits.length ? `best=${(best * 100).toFixed(0)}%` : '无数据',
+  });
+  push(sc, {
+    id: 'cache.combined',
+    name: '冷热综合命中率（均值，门槛 > 80%）',
+    status: !hits.length ? 'skip' : combined > 0.8 ? 'pass' : combined > 0 ? 'manual' : 'fail',
+    detail: hits.length ? `冷热综合命中率均值 ${(combined * 100).toFixed(0)}%` : '无数据',
+    expect: '冷热综合命中率 > 80%',
+    got: hits.length ? `${(combined * 100).toFixed(0)}%` : '无数据',
   });
 
   push(sc, {
@@ -1108,7 +1258,7 @@ async function suiteCacheProbe(ctx: AccRunContext): Promise<AccSuiteResult> {
     expect: '明确自动/显式缓存、TTL 默认值与设置方式',
   });
 
-  return finish(sc, started, 'cache-probe', 'Cache 能力支持', '自动/显式缓存、TTL 与设置方式、response 中 cached token 获取方式（与原厂一致）', 'Cache 能力支持');
+  return FIN();
 }
 
 /* ============================== 10. 多模态能力支持 ============================== */

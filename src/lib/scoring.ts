@@ -2,6 +2,7 @@
 // 评分阈值、权重与评级线全部来自 lib/standard.ts（统一评分标准），此处只做计算。
 
 import { errorBreakdown, fmtMs, fmtNum, fmtPct, fmtRate } from './stats';
+import { t } from '../i18n';
 import type { Finding, FuncResult, PerfSuiteResult, ScoreBreakdown } from '../types';
 import { kvvGate } from '../kvv/suites';
 import type { KvvSuiteResult } from '../kvv/suites';
@@ -52,7 +53,7 @@ export function computeScore(
   if (base && base.ttft.ok > 0) {
     const v = base.ttft.p50;
     parts.push({
-      label: '首 token 延迟',
+      label: t('score.part.ttft'),
       weight: standard.ttft.weight,
       score: scoreLower(v, standard.ttft.rule),
       value: `P50 ${fmtMs(v)}`,
@@ -63,7 +64,7 @@ export function computeScore(
   if (tpsSource && tpsSource.tps.ok > 0) {
     const v = tpsSource.tps.mean;
     parts.push({
-      label: '解码吞吐',
+      label: t('score.part.tps'),
       weight: standard.tps.weight,
       score: scoreHigher(v, standard.tps.rule),
       value: `${fmtNum(v)} tok/s`,
@@ -76,10 +77,10 @@ export function computeScore(
     const s1 = scoreHigher(sr, standard.concurrency.success);
     const s2 = scoreLower(p95, standard.concurrency.p95);
     parts.push({
-      label: '并发表现',
+      label: t('score.part.concurrency'),
       weight: standard.concurrency.weight,
       score: Math.round(s1 * standard.concurrency.mix[0] + s2 * standard.concurrency.mix[1]),
-      value: `成功率 ${fmtPct(sr, 0)} · P95 ${fmtMs(p95)}`,
+      value: t('score.val.srP95', { sr: fmtPct(sr, 0), p95: fmtMs(p95) }),
     });
   }
 
@@ -93,30 +94,30 @@ export function computeScore(
     const s1 = Math.round(reach * 100);
     const s2 = scoreHigher(c.peakTpm, standard.capacity.tpm);
     parts.push({
-      label: '并发容量',
+      label: t('score.part.capacity'),
       weight: standard.capacity.weight,
       score: Math.round(s1 * standard.capacity.mix[0] + s2 * standard.capacity.mix[1]),
-      value: `最低可用并发 ${c.minOkConcurrency || '不达标'} · 峰值 ${fmtRate(c.peakTpm)} TPM`,
+      value: t('score.val.capacity', { min: c.minOkConcurrency || t('score.val.notOk'), peak: fmtRate(c.peakTpm) }),
     });
   }
 
   if (stab && stab.total.count > 0) {
     const sr = stab.total.successRate;
     parts.push({
-      label: '长时间稳定性',
+      label: t('score.part.stability'),
       weight: standard.stability.weight,
       score: scoreHigher(sr, standard.stability.rule),
-      value: `成功率 ${fmtPct(sr, 0)}`,
+      value: t('score.val.sr', { v: fmtPct(sr, 0) }),
     });
   }
 
   if (ctx && ctx.total.count > 0) {
     const sr = ctx.total.successRate;
     parts.push({
-      label: '长上下文',
+      label: t('score.part.longContext'),
       weight: standard.longContext.weight,
       score: scoreHigher(sr, standard.longContext.rule),
-      value: `成功率 ${fmtPct(sr, 0)}`,
+      value: t('score.val.sr', { v: fmtPct(sr, 0) }),
     });
   }
 
@@ -124,26 +125,26 @@ export function computeScore(
   if (probeSuite?.probe && probeSuite.probe.maxOkTokens > 0) {
     const v = probeSuite.probe.maxOkTokens;
     parts.push({
-      label: '上下文窗口',
+      label: t('score.part.ctxWindow'),
       weight: standard.contextProbe.weight,
       score: scoreHigher(v, standard.contextProbe.rule),
-      value: `约 ${fmtRate(v)} tokens`,
+      value: t('score.val.ctxWindow', { v: fmtRate(v) }),
     });
   }
 
   const lt = suites.find((s) => s.id === 'long-task');
   if (lt?.longTask && (lt.longTask.inputMaxTokens > 0 || lt.longTask.outputTokens > 0)) {
-    const t = lt.longTask;
-    const s1 = t.inputAllOk ? 100 : 60;
-    const s2 = scoreLower(t.outputDecayPct, standard.longTask.decay);
-    const s3 = t.outputTps > 0 ? scoreHigher(t.outputTps, standard.longTask.tps) : standard.longTask.tpsFallback;
+    const ltSum = lt.longTask;
+    const s1 = ltSum.inputAllOk ? 100 : 60;
+    const s2 = scoreLower(ltSum.outputDecayPct, standard.longTask.decay);
+    const s3 = ltSum.outputTps > 0 ? scoreHigher(ltSum.outputTps, standard.longTask.tps) : standard.longTask.tpsFallback;
     parts.push({
-      label: '超长任务',
+      label: t('score.part.longTask'),
       weight: standard.longTask.weight,
       score: Math.round(
         s1 * standard.longTask.mix[0] + s2 * standard.longTask.mix[1] + s3 * standard.longTask.mix[2],
       ),
-      value: `预填充 ${fmtNum(t.inputPrefillTps)} tok/s · 长输出 ${fmtNum(t.outputTps)} tok/s`,
+      value: t('score.val.longTask', { prefill: fmtNum(ltSum.inputPrefillTps), output: fmtNum(ltSum.outputTps) }),
     });
   }
 
@@ -393,25 +394,25 @@ export function buildFindings(
   // 超长任务
   const ltSuite = suites.find((s) => s.id === 'long-task');
   if (ltSuite?.longTask) {
-    const t = ltSuite.longTask;
-    if (t.inputMaxTokens > 0) {
+    const lts = ltSuite.longTask;
+    if (lts.inputMaxTokens > 0) {
       out.push({
-        level: t.inputPrefillTps >= 2000 ? 'good' : t.inputPrefillTps >= 800 ? 'info' : 'warn',
-        title: `长输入预填充吞吐 ${fmtNum(t.inputPrefillTps)} tok/s`,
-        detail: `在 ${fmtRate(t.inputMaxTokens)} tokens 输入下测得。预填充吞吐决定长文档/RAG 场景的首 token 等待时间，数值越高体验越好。${
-          t.inputAllOk ? '' : '部分长输入请求失败或超窗，详见套件明细。'
+        level: lts.inputPrefillTps >= 2000 ? 'good' : lts.inputPrefillTps >= 800 ? 'info' : 'warn',
+        title: `长输入预填充吞吐 ${fmtNum(lts.inputPrefillTps)} tok/s`,
+        detail: `在 ${fmtRate(lts.inputMaxTokens)} tokens 输入下测得。预填充吞吐决定长文档/RAG 场景的首 token 等待时间，数值越高体验越好。${
+          lts.inputAllOk ? '' : '部分长输入请求失败或超窗，详见套件明细。'
         }`,
       });
     }
-    if (t.outputTokens > 0) {
+    if (lts.outputTokens > 0) {
       out.push({
-        level: t.outputDecayPct > 30 ? 'warn' : t.outputDecayPct > 15 ? 'info' : 'good',
-        title: `长输出 ${fmtNum(t.outputTps)} tok/s，后段衰减 ${fmtNum(Math.max(0, t.outputDecayPct))}%`,
-        detail: `目标 ${t.outputTarget} tokens 实际输出 ${t.outputTokens} tokens。${
-          t.outputDecayPct > 15
+        level: lts.outputDecayPct > 30 ? 'warn' : lts.outputDecayPct > 15 ? 'info' : 'good',
+        title: `长输出 ${fmtNum(lts.outputTps)} tok/s，后段衰减 ${fmtNum(Math.max(0, lts.outputDecayPct))}%`,
+        detail: `目标 ${lts.outputTarget} tokens 实际输出 ${lts.outputTokens} tokens。${
+          lts.outputDecayPct > 15
             ? '长任务后段明显掉速，可能受 KV Cache 增长、显存带宽或服务端调度影响，超长生成场景需预留更多时间。'
             : '全程吞吐稳定，适合长报告、代码生成等长输出任务。'
-        }${t.truncated ? '输出达到 max_tokens 上限被截断，属预期行为。' : ''}`,
+        }${lts.truncated ? '输出达到 max_tokens 上限被截断，属预期行为。' : ''}`,
       });
     }
   }

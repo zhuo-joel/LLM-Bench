@@ -218,7 +218,7 @@ const baseline: PerfSuiteDef = {
   id: 'baseline',
   name: '单并发基线',
   desc: '串行发送若干短请求，测量首 token 延迟（TTFT）、端到端耗时与解码吞吐。',
-  estimate: (p) => p.baselineCount + (p.warmup ? 1 : 0),
+  estimate: (p) => p.baselineCount + (p.warmup ? 1 : 0) + 2,
   async run(ctx) {
     const startedAt = Date.now();
     const records: RequestRecord[] = [];
@@ -248,7 +248,55 @@ const baseline: PerfSuiteDef = {
         rec.ok ? 'info' : 'error',
       );
     }
+
+    // 冷/热 TTFT 对比：同一固定前缀连发两次，第二次应命中缓存使 TTFT 更短（不进基线统计）
+    let ttftCold: number | null = null;
+    let ttftHot: number | null = null;
+    if (!ctx.signal.aborted && ctx.cfg.stream) {
+      const coldHotPrompt = '请简述 TCP 三次握手的过程。';
+      const coldRec = await oneRequest(ctx, {
+        suiteId: 'baseline',
+        label: 'TTFT·冷启动',
+        concurrency: 1,
+        index: 9001,
+        messages: [{ role: 'user', content: coldHotPrompt }],
+        maxTokens: 120,
+      });
+      const hotRec = await oneRequest(ctx, {
+        suiteId: 'baseline',
+        label: 'TTFT·热启动（同前缀）',
+        concurrency: 1,
+        index: 9002,
+        messages: [{ role: 'user', content: coldHotPrompt }],
+        maxTokens: 120,
+      });
+      ttftCold = coldRec.ok ? coldRec.ttftMs : null;
+      ttftHot = hotRec.ok ? hotRec.ttftMs : null;
+      if (ttftCold != null && ttftHot != null) {
+        ctx.log(
+          `TTFT 冷/热对比：冷启动 ${fmtMs(ttftCold)} → 热启动 ${fmtMs(ttftHot)}（热启动更快说明缓存生效）`,
+          'info',
+        );
+      }
+    }
+    const speedup = ttftCold != null && ttftHot != null && ttftCold > 0 ? ttftCold / ttftHot : null;
     return finish(this, records, startedAt, {
+      kpis: [
+        {
+          label: 'TTFT 冷启动',
+          value: ttftCold != null ? fmtMs(ttftCold) : '—',
+          sub: '首次请求（前缀未缓存）',
+        },
+        {
+          label: 'TTFT 热启动',
+          value: ttftHot != null ? fmtMs(ttftHot) : '—',
+          sub: speedup != null ? `同前缀二次请求，加速 ${speedup.toFixed(2)}×（>1 说明缓存生效）` : '同前缀二次请求',
+        },
+      ],
+      notes:
+        ttftCold != null && ttftHot != null
+          ? [`冷/热 TTFT 分离：冷启动 ${fmtMs(ttftCold)}，热启动 ${fmtMs(ttftHot)}。热启动显著更快说明前缀缓存命中；两者接近则说明缓存未生效或未开启。`]
+          : [],
       series: [
         {
           name: 'TTFT',

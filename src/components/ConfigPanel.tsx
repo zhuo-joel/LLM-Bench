@@ -20,6 +20,7 @@ import { PRESETS } from '../lib/storage';
 import { downloadFile } from '../lib/exportReport';
 import { exportStandard, importStandard } from '../lib/standard';
 import type { ScoreStandard } from '../lib/standard';
+import { useT } from '../i18n';
 import type { EndpointConfig } from '../types';
 
 export interface ConnState {
@@ -57,6 +58,7 @@ export function ConfigPanel({
   onStandard: (s: ScoreStandard) => void;
   onResetStandard: () => ScoreStandard;
 }) {
+  const { t } = useT();
   const [showKey, setShowKey] = useState(false);
   const [openAdv, setOpenAdv] = useState(false);
   const [openStd, setOpenStd] = useState(false);
@@ -73,12 +75,12 @@ export function ConfigPanel({
   return (
     <div className="flex h-full flex-col">
       <div className="border-b border-slate-200 px-4 py-3">
-        <div className="text-sm font-semibold text-slate-800">被测模型</div>
-        <div className="text-[11px] text-slate-400">填写接口地址、密钥与模型 ID 即可开始评测</div>
+        <div className="text-sm font-semibold text-slate-800">{t('cfg.title')}</div>
+        <div className="text-[11px] text-slate-400">{t('cfg.subtitle')}</div>
       </div>
 
       <div className="flex-1 space-y-3 overflow-y-auto p-4">
-        <Field label="常用服务商">
+        <Field label={t('cfg.presets')}>
           <select
             className={inputCls}
             value={presetValue}
@@ -88,7 +90,7 @@ export function ConfigPanel({
               if (p) onChange({ ...cfg, baseUrl: p.baseUrl, model: p.model, format: p.format });
             }}
           >
-            <option value={-1}>自定义</option>
+            <option value={-1}>{t('cfg.custom')}</option>
             {PRESETS.map((p, i) => (
               <option key={p.label} value={i}>
                 {p.label}
@@ -97,7 +99,7 @@ export function ConfigPanel({
           </select>
         </Field>
 
-        <Field label="接口地址（Base URL）" hint="可填 https://xxx/v1，或直接粘贴完整的 chat/completions 地址">
+        <Field label={t('cfg.baseUrl')} hint={t('cfg.baseUrlHint')}>
           <input
             className={inputCls}
             value={cfg.baseUrl}
@@ -122,14 +124,14 @@ export function ConfigPanel({
               type="button"
               onClick={() => setShowKey((v) => !v)}
               className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
-              title={showKey ? '隐藏' : '显示'}
+              title={showKey ? t('action.hide') : t('action.show')}
             >
               {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
           </div>
         </Field>
 
-        <Field label="模型 ID">
+        <Field label={t('cfg.modelId')}>
           <div className="flex gap-1.5">
             <div className="relative min-w-0 flex-1">
               <input
@@ -145,7 +147,7 @@ export function ConfigPanel({
                   disabled={disabled}
                   onClick={() => setOpenModels((v) => !v)}
                   className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  title="选择已获取的模型"
+                  title={t('cfg.modelPicked')}
                 >
                   <ChevronDown className={`h-4 w-4 transition-transform ${openModels ? 'rotate-180' : ''}`} />
                 </button>
@@ -178,21 +180,21 @@ export function ConfigPanel({
               size="sm"
               onClick={onFetchModels}
               disabled={disabled || fetchingModels}
-              title="从 /models 接口拉取可用模型"
+              title={t('cfg.fetchModels')}
             >
               {fetchingModels ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
             </Button>
           </div>
         </Field>
 
-        <Field label="接口格式">
+        <Field label={t('cfg.format')}>
           <select
             className={inputCls}
             value={cfg.format}
             disabled={disabled}
             onChange={(e) => set('format', e.target.value as EndpointConfig['format'])}
           >
-            <option value="openai">OpenAI 兼容（/chat/completions）</option>
+            <option value="openai">{t('cfg.formatOpenai')}</option>
             <option value="anthropic">Anthropic Messages（/messages）</option>
           </select>
         </Field>
@@ -201,11 +203,11 @@ export function ConfigPanel({
           <Button onClick={onTest} disabled={disabled || conn.status === 'testing'} className="flex-1">
             {conn.status === 'testing' ? (
               <>
-                <Loader2 className="h-4 w-4 animate-spin" /> 测试中
+                <Loader2 className="h-4 w-4 animate-spin" /> {t('action.testing')}
               </>
             ) : (
               <>
-                <Plug className="h-4 w-4" /> 测试连接
+                <Plug className="h-4 w-4" /> {t('action.testConn')}
               </>
             )}
           </Button>
@@ -241,13 +243,13 @@ export function ConfigPanel({
           className="flex w-full items-center gap-1 pt-2 text-xs font-medium text-slate-500 hover:text-slate-700 cursor-pointer"
         >
           {openAdv ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-          高级设置
+          {t('cfg.advanced')}
         </button>
 
         {openAdv && (
           <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
             <div className="grid grid-cols-2 gap-2">
-              <Field label="温度 temperature">
+              <Field label={t('cfg.temperature')}>
                 <input
                   className={inputCls}
                   type="number"
@@ -258,7 +260,7 @@ export function ConfigPanel({
                   onChange={(e) => set('temperature', Number(e.target.value))}
                 />
               </Field>
-              <Field label="最大输出 tokens">
+              <Field label={t('cfg.maxTokens')}>
                 <input
                   className={inputCls}
                   type="number"
@@ -269,7 +271,7 @@ export function ConfigPanel({
               </Field>
             </div>
 
-            <Field label="单请求超时（毫秒）">
+            <Field label={t('cfg.timeout')}>
               <input
                 className={inputCls}
                 type="number"
@@ -283,19 +285,19 @@ export function ConfigPanel({
             <Toggle
               checked={cfg.stream}
               onChange={(v) => set('stream', v)}
-              label="性能测试使用流式请求"
-              hint="用于测量首 token 延迟（TTFT）"
+              label={t('cfg.stream')}
+              hint={t('cfg.streamHint')}
             />
             <Toggle
               checked={cfg.reasoningMode}
               onChange={(v) => set('reasoningMode', v)}
-              label="推理模型模式"
-              hint="使用 max_completion_tokens，且不传 temperature（适配 o1 / gpt-5 等）"
+              label={t('cfg.reasoningMode')}
+              hint={t('cfg.reasoningModeHint')}
             />
 
             <Field
-              label="思考参数风格（thinkingStyle）"
-              hint="统一思考开关的协议层：standard=reasoning_effort，kimi=私有 thinking 对象，template_kwargs=chat_template_kwargs"
+              label={t('cfg.thinkingStyle')}
+              hint={t('cfg.thinkingStyleHint')}
             >
               <select
                 className={inputCls}
@@ -303,9 +305,9 @@ export function ConfigPanel({
                 value={cfg.thinkingStyle}
                 onChange={(e) => set('thinkingStyle', e.target.value as EndpointConfig['thinkingStyle'])}
               >
-                <option value="none">不传思考参数（默认）</option>
+                <option value="none">{t('cfg.thinkingNone')}</option>
                 <option value="standard">standard（reasoning_effort）</option>
-                <option value="kimi">kimi（私有 thinking 对象）</option>
+                <option value="kimi">{t('cfg.thinkingKimi')}</option>
                 <option value="template_kwargs">template_kwargs（chat_template_kwargs）</option>
               </select>
             </Field>
@@ -313,12 +315,12 @@ export function ConfigPanel({
               <Toggle
                 checked={cfg.thinkingDefault}
                 onChange={(v) => set('thinkingDefault', v)}
-                label="默认开启思考（thinking on）"
-                hint="关闭则所有请求默认按 thinking off 发送；验收套件会分别探测两种状态"
+                label={t('cfg.thinkingOn')}
+                hint={t('cfg.thinkingOnHint')}
               />
             )}
 
-            <Field label="额外请求头（JSON）" hint='例如 {"HTTP-Referer":"https://example.com"}'>
+            <Field label={t('cfg.extraHeaders')} hint='e.g. {"HTTP-Referer":"https://example.com"}'>
               <textarea
                 className={`${inputCls} h-16 font-mono text-xs`}
                 value={cfg.extraHeaders}
@@ -330,11 +332,11 @@ export function ConfigPanel({
             <Toggle
               checked={cfg.useProxy}
               onChange={(v) => set('useProxy', v)}
-              label="通过本地代理转发"
-              hint="浏览器跨域被拦截时使用，需先运行 npm run proxy"
+              label={t('cfg.useProxy')}
+              hint={t('cfg.useProxyHint')}
             />
             {cfg.useProxy && (
-              <Field label="代理地址">
+              <Field label={t('cfg.proxyUrl')}>
                 <input
                   className={inputCls}
                   value={cfg.proxyUrl}
@@ -346,8 +348,8 @@ export function ConfigPanel({
             <Toggle
               checked={persistKey}
               onChange={onPersistKey}
-              label="在本机记住 API Key"
-              hint="仅保存在当前浏览器 localStorage，不会上传"
+              label={t('cfg.persistKey')}
+              hint={t('cfg.persistKeyHint')}
             />
           </div>
         )}
@@ -358,14 +360,14 @@ export function ConfigPanel({
           className="flex w-full items-center gap-1 pt-2 text-xs font-medium text-slate-500 hover:text-slate-700 cursor-pointer"
         >
           {openStd ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-          评分标准（统一口径）
+          {t('std.title')}
         </button>
 
         {openStd && (
           <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
             <div className="text-[11px] leading-4 text-slate-500">
-              当前标准版本 <span className="font-mono text-slate-700">{standard.version}</span>。
-              评分阈值、权重与评级线全部来自该配置；团队间共享同一文件即可保证口径一致、报告可横向对比。
+              {t('std.currentVersion')} <span className="font-mono text-slate-700">{standard.version}</span>.{' '}
+              {t('std.desc')}
             </div>
             <div className="flex flex-wrap gap-1.5">
               <Button
@@ -379,20 +381,20 @@ export function ConfigPanel({
                   );
                 }}
               >
-                <Download className="h-3.5 w-3.5" /> 导出标准
+                <Download className="h-3.5 w-3.5" /> {t('action.export')}
               </Button>
               <Button variant="secondary" size="sm" onClick={() => fileRef.current?.click()}>
-                <Upload className="h-3.5 w-3.5" /> 导入标准
+                <Upload className="h-3.5 w-3.5" /> {t('action.import')}
               </Button>
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => {
                   onStandard(onResetStandard());
-                  setStdMsg('已恢复默认评分标准');
+                  setStdMsg(t('std.resetDone'));
                 }}
               >
-                <RotateCcw className="h-3.5 w-3.5" /> 恢复默认
+                <RotateCcw className="h-3.5 w-3.5" /> {t('action.resetDefault')}
               </Button>
             </div>
             <input
@@ -408,9 +410,9 @@ export function ConfigPanel({
                   const s = importStandard(text);
                   if (s) {
                     onStandard(s);
-                    setStdMsg(`已导入标准 ${s.version}`);
+                    setStdMsg(t('std.importDone', { version: s.version }));
                   } else {
-                    setStdMsg('导入失败：文件不是合法的评分标准配置');
+                    setStdMsg(t('std.importFail'));
                   }
                 });
               }}

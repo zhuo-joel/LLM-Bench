@@ -5,6 +5,7 @@ import {
   ClipboardCheck,
   FileBarChart2,
   History,
+  Languages,
   Menu,
   Rocket,
   ShieldCheck,
@@ -20,6 +21,7 @@ import { LogPanel } from './components/LogPanel';
 import { PerfTab } from './components/PerfTab';
 import { ReportTab } from './components/ReportTab';
 import { Button, cx } from './components/ui';
+import { useT } from './i18n';
 import { FUNC_CASES } from './engine/funcCases';
 import { PERF_SUITES, totalEstimatedRequests } from './engine/perfSuites';
 import { buildReport, runFuncCases, runPerfSuites } from './engine/runner';
@@ -68,6 +70,7 @@ type Tab = 'perf' | 'func' | 'kvv' | 'accept' | 'report' | 'history';
 type Running = 'perf' | 'func' | 'kvv' | 'accept' | 'all' | null;
 
 export default function App() {
+  const { t, lang, setLang } = useT();
   const [cfg, setCfg] = useState<EndpointConfig>(() => loadConfig());
   const [persistKey, setPersistKey] = useState<boolean>(() => !!loadConfig().apiKey);
   const [perfParams, setPerfParams] = useState<PerfParams>(() => loadPerfParams());
@@ -365,12 +368,12 @@ export default function App() {
   );
 
   const tabs: { id: Tab; label: string; icon: typeof Activity }[] = [
-    { id: 'perf', label: '性能测试', icon: Activity },
-    { id: 'func', label: '功能测试', icon: CheckSquare },
-    { id: 'kvv', label: 'KVV 预检', icon: ShieldCheck },
-    { id: 'accept', label: '接入验收', icon: ClipboardCheck },
-    { id: 'report', label: '评测报告', icon: FileBarChart2 },
-    { id: 'history', label: '历史记录', icon: History },
+    { id: 'perf', label: t('nav.perf'), icon: Activity },
+    { id: 'func', label: t('nav.func'), icon: CheckSquare },
+    { id: 'kvv', label: t('nav.kvv'), icon: ShieldCheck },
+    { id: 'accept', label: t('nav.accept'), icon: ClipboardCheck },
+    { id: 'report', label: t('nav.report'), icon: FileBarChart2 },
+    { id: 'history', label: t('nav.history'), icon: History },
   ];
 
   return (
@@ -428,7 +431,7 @@ export default function App() {
             </div>
             <div className="leading-tight">
               <div className="text-sm font-semibold text-slate-800">LLM Bench</div>
-              <div className="text-[11px] text-slate-400">大模型性能与功能评测台</div>
+              <div className="text-[11px] text-slate-400">{t('app.subtitle')}</div>
             </div>
           </div>
 
@@ -460,15 +463,24 @@ export default function App() {
 
           <div className="ml-auto flex items-center gap-2">
             <span className="hidden max-w-56 truncate text-xs text-slate-400 xl:block" title={`${cfg.baseUrl} · ${cfg.model}`}>
-              {cfg.model || '未选择模型'}
+              {cfg.model || t('app.noModel')}
             </span>
+            <button
+              type="button"
+              onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
+              title={t('app.langSwitch')}
+              className="flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 cursor-pointer"
+            >
+              <Languages className="h-3.5 w-3.5" />
+              {lang === 'zh' ? 'EN' : '中文'}
+            </button>
             {running ? (
               <Button variant="danger" size="sm" onClick={stop}>
-                <Square className="h-3.5 w-3.5" /> 停止
+                <Square className="h-3.5 w-3.5" /> {t('action.stop')}
               </Button>
             ) : (
               <Button size="sm" onClick={() => execute('all')}>
-                <Rocket className="h-3.5 w-3.5" /> 运行完整评测
+                <Rocket className="h-3.5 w-3.5" /> {t('action.runAll')}
               </Button>
             )}
           </div>

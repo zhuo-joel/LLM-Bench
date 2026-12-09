@@ -14,7 +14,8 @@
     "smoke": "vite build --config scripts/smoke.vite.config.ts && node dist-smoke/smoke.js",
     "smoke:kvv": "vite build --config scripts/smoke-kvv.vite.config.ts && node dist-smoke-kvv/smoke-kvv.js",
     "smoke:acc": "vite build --config scripts/smoke-acc.vite.config.ts && node dist-smoke-acc/smoke-acc.js",
-    "verify:report": "vite build --config scripts/verify-report.vite.config.ts && node dist-verify-report/verify-report.js"
+    "verify:report": "vite build --config scripts/verify-report.vite.config.ts && node dist-verify-report/verify-report.js",
+    "verify:i18n": "vite build --config scripts/verify-i18n.vite.config.ts --logLevel error && node dist-verify-i18n/verify-i18n.js"
   },
   "dependencies": {
     "ajv": "^8.20.0",

@@ -6,6 +6,7 @@ import { KVV_SUITES, kvvGate } from '../kvv/suites';
 import type { KvvCheck, KvvParams, KvvStatus, KvvSuiteResult } from '../kvv/suites';
 import { KVV_BLOG_URL, KVV_REPO_URL } from '../kvv/data';
 import { fmtDuration } from '../lib/stats';
+import { useT } from '../i18n';
 import { Badge, Button, Card, Field, inputCls, SectionTitle, Toggle } from './ui';
 
 const STATUS_META: Record<KvvStatus, { label: string; tone: 'green' | 'red' | 'slate' | 'amber' | 'sky' }> = {
@@ -37,6 +38,7 @@ export function KvvTab({
   onRun: () => void;
   onStop: () => void;
 }) {
+  const { t } = useT();
   const estimate = useMemo(
     () =>
       KVV_SUITES.filter((s) => selected.includes(s.id)).reduce((a, s) => a + s.estimate(params), 0),
@@ -52,8 +54,8 @@ export function KvvTab({
     <div className="space-y-4">
       <Card>
         <SectionTitle
-          title="Kimi Vendor Verifier（KVV）契约预检"
-          desc="复刻 Moonshot 开源的 KVV 预检层：先确认接口按同一套协议工作，再谈能力分数"
+          title={t('kvv.title')}
+          desc={t('kvv.subtitle')}
           right={
             <a
               href={KVV_REPO_URL}
@@ -61,29 +63,27 @@ export function KvvTab({
               rel="noreferrer"
               className="inline-flex items-center gap-1 text-xs text-indigo-600 hover:underline"
             >
-              官方仓库 <ExternalLink className="h-3 w-3" />
+              {t('kvv.officialRepo')} <ExternalLink className="h-3 w-3" />
             </a>
           }
         />
         <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-xs leading-5 text-amber-800">
-          <b>为什么先跑预检：</b>KVV 分两层——契约预检与能力 benchmark。预检失败时分数不可比
-          （无法区分「模型能力缺陷」与「工程实现偏差」），正确做法是修实现后重跑，而不是跳过失败项直接跑分。
-          本页实现的是<b>预检层</b>；OCRBench / MMMU Pro / BEAM / DeepSWE 需要数据集与数小时 GPU，请用官方仓库运行。
+          <b>{t('kvv.whyTitle')}</b>{t('kvv.whyBody')}
           <a
             href={KVV_BLOG_URL}
             target="_blank"
             rel="noreferrer"
             className="ml-1 underline hover:text-amber-900"
           >
-            官方说明
+            {t('kvv.officialNote')}
           </a>
         </div>
       </Card>
 
       <Card>
         <SectionTitle
-          title="预检套件"
-          desc="勾选要执行的契约校验，建议全选"
+          title={t('kvv.suites')}
+          desc={t('kvv.suitesDesc')}
           right={
             <div className="flex gap-2">
               <Button
@@ -92,10 +92,10 @@ export function KvvTab({
                 onClick={() => onSelected(KVV_SUITES.map((s) => s.id))}
                 disabled={running}
               >
-                全选
+                {t('perf.selectAll')}
               </Button>
               <Button variant="ghost" size="sm" onClick={() => onSelected([])} disabled={running}>
-                清空
+                {t('perf.clearAll')}
               </Button>
             </div>
           }
@@ -118,10 +118,10 @@ export function KvvTab({
                 />
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium text-slate-800">{s.name}</span>
-                    <Badge tone={on ? 'indigo' : 'slate'}>约 {s.estimate(params)} 个请求</Badge>
+                    <span className="text-sm font-medium text-slate-800">{t(`kvvSuite.${s.id}.name`)}</span>
+                    <Badge tone={on ? 'indigo' : 'slate'}>{t('kvv.requestCount', { n: s.estimate(params) })}</Badge>
                   </div>
-                  <p className="mt-0.5 text-xs leading-5 text-slate-500">{s.desc}</p>
+                  <p className="mt-0.5 text-xs leading-5 text-slate-500">{t(`kvvSuite.${s.id}.desc`)}</p>
                   <p className="mt-0.5 font-mono text-[10px] text-slate-400">{s.source}</p>
                 </div>
               </label>
@@ -131,16 +131,12 @@ export function KvvTab({
       </Card>
 
       <Card>
-        <SectionTitle title="预检参数" desc={`预计共发起 ${estimate} 个请求`} />
+        <SectionTitle title={t('kvv.params')} desc={t('kvv.estTotal', { n: estimate })} />
 
         <div className="grid gap-3 sm:grid-cols-2">
           <Field
-            label="思考参数格式（THINK_MODE）"
-            hint={
-              params.thinkMode === 'kimi'
-                ? 'Kimi 官方 API：使用私有 thinking 对象'
-                : 'vLLM / SGLang / KTransformers：使用标准 reasoning_effort'
-            }
+            label={t('kvv.thinkMode')}
+            hint={params.thinkMode === 'kimi' ? t('kvv.thinkModeKimi') : t('kvv.thinkModeOs')}
           >
             <select
               className={inputCls}
@@ -148,13 +144,13 @@ export function KvvTab({
               value={params.thinkMode}
               onChange={(e) => set('thinkMode', e.target.value as KvvParams['thinkMode'])}
             >
-              <option value="kimi">kimi（官方 API）</option>
-              <option value="opensource">opensource（开源部署）</option>
+              <option value="kimi">{t('kvv.thinkModeKimiOpt')}</option>
+              <option value="opensource">{t('kvv.thinkModeOsOpt')}</option>
             </select>
           </Field>
           <Field
-            label="输出上限参数名（KVV_TOKEN_PARAM）"
-            hint="部分端点只接受 max_completion_tokens"
+            label={t('kvv.tokenParam')}
+            hint={t('kvv.tokenParamHint')}
           >
             <select
               className={inputCls}
@@ -172,24 +168,24 @@ export function KvvTab({
           <Toggle
             checked={params.enableThinkingEffort}
             onChange={(v) => set('enableThinkingEffort', v)}
-            label="启用 reasoning_effort / thinking.effort"
-            hint="K3 系列才支持；K2.6 等旧模型请关闭"
+            label={t('kvv.enableEffort')}
+            hint={t('kvv.enableEffortHint')}
           />
           <Toggle
             checked={params.featuresNegative}
             onChange={(v) => set('featuresNegative', v)}
-            label="运行「应被拒绝」的负例"
-            hint="非法参数、畸形工具声明等必须返回 400；仅 Kimi 平台层实现"
+            label={t('kvv.negative')}
+            hint={t('kvv.negativeHint')}
           />
         </div>
 
         <div className="mt-5 border-t border-slate-100 pt-4">
           <SectionTitle
-            title="工具调用 JSON Schema"
-            desc="221 个 walle 合法 Schema + 59 个 Go 校验用例；全跑很慢，建议先跑小样本"
+            title={t('kvv.schemaTitle')}
+            desc={t('kvv.schemaDesc')}
           />
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <Field label="walle 用例数上限" hint="共 221 个可用，0 表示不限制">
+            <Field label={t('kvv.schemaMaxCases')} hint={t('kvv.schemaMaxCasesHint')}>
               <input
                 className={inputCls}
                 type="number"
@@ -200,7 +196,7 @@ export function KvvTab({
                 onChange={(e) => set('schemaMaxCases', Math.max(1, Number(e.target.value)))}
               />
             </Field>
-            <Field label="输出上限 tokens">
+            <Field label={t('kvv.schemaMaxTokens')}>
               <input
                 className={inputCls}
                 type="number"
@@ -216,13 +212,13 @@ export function KvvTab({
               <Toggle
                 checked={params.schemaBothModes}
                 onChange={(v) => set('schemaBothModes', v)}
-                label="同时测流式与非流式"
-                hint="KVV 官方每个用例都跑两种模式"
+                label={t('kvv.bothModes')}
+                hint={t('kvv.bothModesHint')}
               />
               <Toggle
                 checked={params.schemaThinking}
                 onChange={(v) => set('schemaThinking', v)}
-                label="工具调用请求开启思考"
+                label={t('kvv.schemaThinking')}
               />
             </div>
           </div>
@@ -230,11 +226,11 @@ export function KvvTab({
 
         <div className="mt-5 border-t border-slate-100 pt-4">
           <SectionTitle
-            title="prompt token 计数"
-            desc="期望值来自 Kimi 参考分词器，仅对 Kimi 系列模型有可比性"
+            title={t('kvv.tokenTitle')}
+            desc={t('kvv.tokenDesc')}
           />
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="用例数上限" hint="文本 59 条 + 视觉 13 条">
+            <Field label={t('kvv.tokenMaxCases')} hint={t('kvv.tokenMaxCasesHint')}>
               <input
                 className={inputCls}
                 type="number"
@@ -249,8 +245,8 @@ export function KvvTab({
               <Toggle
                 checked={params.tokenIncludeVision}
                 onChange={(v) => set('tokenIncludeVision', v)}
-                label="包含视觉用例"
-                hint="需模型支持图片输入；会按用例尺寸缩放内置夹具"
+                label={t('kvv.tokenVision')}
+                hint={t('kvv.tokenVisionHint')}
               />
             </div>
           </div>
@@ -259,17 +255,19 @@ export function KvvTab({
         <div className="mt-4 flex items-center gap-3">
           {running ? (
             <Button variant="danger" onClick={onStop}>
-              <Square className="h-4 w-4" /> 停止预检
+              <Square className="h-4 w-4" /> {t('kvv.stop')}
             </Button>
           ) : (
             <Button onClick={onRun} disabled={!selected.length}>
-              <Play className="h-4 w-4" /> 开始契约预检
+              <Play className="h-4 w-4" /> {t('kvv.start')}
             </Button>
           )}
-          {!selected.length && <span className="text-xs text-slate-400">请先勾选至少一个套件</span>}
+          {!selected.length && <span className="text-xs text-slate-400">{t('kvv.needSelect')}</span>}
           {running && (
             <span className="text-xs text-slate-500">
-              {progress.label || '进行中'}（{progress.done}/{progress.total}）
+              {progress.label
+                ? `${progress.label}（${progress.done}/${progress.total}）`
+                : t('kvv.running', { done: progress.done, total: progress.total })}
             </span>
           )}
         </div>
@@ -277,7 +275,7 @@ export function KvvTab({
 
       {gate && (
         <Card>
-          <SectionTitle title="准入判定" desc="KVV 的 gate 语义：预检不通过则不具备进入正式 benchmark 的条件" />
+          <SectionTitle title={t('kvv.gate')} desc={t('kvv.gateDesc')} />
           <div
             className={`rounded-lg border p-3 ${
               gate.passed
@@ -287,7 +285,7 @@ export function KvvTab({
           >
             <div className="flex items-center gap-2 text-sm font-semibold">
               <ShieldCheck className="h-4 w-4" />
-              {gate.passed ? '预检通过，具备进入正式 benchmark 的条件' : '预检未通过，不具备进入正式评分的条件'}
+              {gate.passed ? t('kvv.gatePass') : t('kvv.gateFail')}
             </div>
             <p className="mt-1 text-xs leading-5">{gate.reason}。</p>
             <div className="mt-2 flex flex-wrap gap-2 text-xs">
@@ -299,8 +297,7 @@ export function KvvTab({
             </div>
           </div>
           <p className="mt-2 text-[11px] leading-4 text-slate-400">
-            状态语义：PASS 断言全部通过；FAIL 可复现的契约断言失败；SKIP 按规则不适用；BLOCKED
-            外部依赖阻止运行；INFRA 网络或服务端错误导致无法判断。SKIP 与 BLOCKED 都不等于通过。
+            {t('kvv.statusSemantics')}
           </p>
         </Card>
       )}
@@ -308,8 +305,8 @@ export function KvvTab({
       {suites.map((s) => (
         <Card key={s.id}>
           <SectionTitle
-            title={s.name}
-            desc={s.desc}
+            title={t(`kvvSuite.${s.id}.name`)}
+            desc={t(`kvvSuite.${s.id}.desc`)}
             right={
               <div className="flex items-center gap-2">
                 <span className="text-xs text-slate-400">{fmtDuration(s.durationMs)}</span>
@@ -327,11 +324,11 @@ export function KvvTab({
             <table className="w-full border-collapse text-xs">
               <thead className="sticky top-0 bg-slate-50 text-slate-500">
                 <tr>
-                  <th className="px-2.5 py-2 text-left font-medium">状态</th>
-                  <th className="px-2.5 py-2 text-left font-medium">用例</th>
-                  <th className="px-2.5 py-2 text-left font-medium">期望</th>
-                  <th className="px-2.5 py-2 text-left font-medium">实际</th>
-                  <th className="px-2.5 py-2 text-left font-medium">说明</th>
+                  <th className="px-2.5 py-2 text-left font-medium">{t('kvv.colStatus')}</th>
+                  <th className="px-2.5 py-2 text-left font-medium">{t('kvv.colCase')}</th>
+                  <th className="px-2.5 py-2 text-left font-medium">{t('kvv.colExpect')}</th>
+                  <th className="px-2.5 py-2 text-left font-medium">{t('kvv.colActual')}</th>
+                  <th className="px-2.5 py-2 text-left font-medium">{t('kvv.colNote')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">

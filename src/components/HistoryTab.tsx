@@ -3,6 +3,7 @@
 import { History, Trash2, Eye, Download } from 'lucide-react';
 import { exportReport } from '../lib/exportReport';
 import { fmtDuration, fmtTime } from '../lib/stats';
+import { useT } from '../i18n';
 import type { Report } from '../types';
 import { Badge, Button, Card, EmptyState } from './ui';
 
@@ -19,12 +20,13 @@ export function HistoryTab({
   onClear: () => void;
   currentId?: string;
 }) {
+  const { t } = useT();
   if (!history.length) {
     return (
       <EmptyState
         icon={<History className="h-10 w-10" />}
-        title="暂无历史记录"
-        desc="每次测试完成后，报告会保存在当前浏览器中（最多保留 12 份）。API Key 不会写入历史记录。"
+        title={t('history.empty.title')}
+        desc={t('history.empty.desc')}
       />
     );
   }
@@ -33,11 +35,11 @@ export function HistoryTab({
     <Card>
       <div className="mb-3 flex items-center justify-between">
         <div>
-          <h2 className="text-base font-semibold text-slate-800">历史报告</h2>
-          <p className="text-xs text-slate-500">保存在本机浏览器，最多 12 份，自动覆盖最旧记录</p>
+          <h2 className="text-base font-semibold text-slate-800">{t('history.title')}</h2>
+          <p className="text-xs text-slate-500">{t('history.subtitle')}</p>
         </div>
         <Button variant="ghost" size="sm" onClick={onClear}>
-          <Trash2 className="h-3.5 w-3.5" /> 清空
+          <Trash2 className="h-3.5 w-3.5" /> {t('history.clear')}
         </Button>
       </div>
 
@@ -50,24 +52,29 @@ export function HistoryTab({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="truncate text-sm font-medium text-slate-800">{r.endpoint.model}</span>
-                {r.id === currentId && <Badge tone="indigo">当前查看</Badge>}
-                <Badge tone="slate">综合 {r.score.total}</Badge>
-                <Badge tone="slate">性能 {r.score.perfScore}</Badge>
-                <Badge tone="slate">功能 {r.score.funcScore}</Badge>
+                {r.id === currentId && <Badge tone="indigo">{t('history.current')}</Badge>}
+                <Badge tone="slate">{t('history.scoreTotal', { n: r.score.total })}</Badge>
+                <Badge tone="slate">{t('history.scorePerf', { n: r.score.perfScore })}</Badge>
+                <Badge tone="slate">{t('history.scoreFunc', { n: r.score.funcScore })}</Badge>
               </div>
               <div className="mt-0.5 truncate text-xs text-slate-400">
-                {fmtTime(r.createdAt)} · 耗时 {fmtDuration(r.durationMs)} · {r.perf.suites.length} 个性能套件 ·{' '}
-                {r.func.results.length} 项功能用例 · {r.endpoint.baseUrl}
+                {t('history.meta', {
+                  time: fmtTime(r.createdAt),
+                  duration: fmtDuration(r.durationMs),
+                  perfCount: r.perf.suites.length,
+                  funcCount: r.func.results.length,
+                  baseUrl: r.endpoint.baseUrl,
+                })}
               </div>
             </div>
             <div className="flex gap-1.5">
               <Button variant="secondary" size="sm" onClick={() => onView(r)}>
-                <Eye className="h-3.5 w-3.5" /> 查看
+                <Eye className="h-3.5 w-3.5" /> {t('history.view')}
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => exportReport(r, 'html')} title="导出 HTML">
+              <Button variant="ghost" size="sm" onClick={() => exportReport(r, 'html')} title={t('history.exportHtml')}>
                 <Download className="h-3.5 w-3.5" />
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => onDelete(r.id)} title="删除">
+              <Button variant="ghost" size="sm" onClick={() => onDelete(r.id)} title={t('history.delete')}>
                 <Trash2 className="h-3.5 w-3.5 text-rose-500" />
               </Button>
             </div>

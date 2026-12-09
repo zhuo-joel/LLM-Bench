@@ -42,6 +42,7 @@ Supports all **OpenAI-compatible** endpoints (OpenAI, DeepSeek, Alibaba Bailian,
 | Unified scoring standard | Thresholds / weights / grade lines centralized in `standard.ts` with a version number; export/import supported; every report records the standard version used |
 | Thinking toggle | The unified protocol layer probes on/off across three styles: `reasoning_effort` / Kimi private `thinking` object / `chat_template_kwargs` |
 | Report export | HTML (single file, offline-viewable) / Markdown / JSON / print-to-PDF; history kept in local browser storage (up to 12 reports) |
+| Bilingual (中/EN) | UI and reports switch between Chinese and English (top-right language button, persisted locally); functional test cases switch to Chinese/English versions accordingly (testing the corresponding language ability) |
 
 **Privacy & security**: all requests go straight from your browser to the endpoint you fill in — **your API key never passes through any third-party service**. It is only stored in the current browser's localStorage by default (you can disable key persistence in "Advanced settings").
 
@@ -311,6 +312,12 @@ The KVV pre-check requires the mock to validate requests against the Kimi contra
 KVV_STRICT=1 npm run mock      # terminal 1: invalid params / malformed tool declarations return 400
 npm run smoke:kvv              # terminal 2: run the 5 pre-check suites with assertions
 npm run verify:report          # terminal 2: generate a report with the KVV section and verify rendering
+```
+
+The English UI and English cases are verified separately (no server needed):
+
+```bash
+npm run verify:i18n            # checks English copy completeness and that all 18 functional cases have an English version with no Chinese leakage
 ```
 
 > Strict mode rejects values like `temperature: 0.2` per the immutable-parameter table, so **the performance/functional smoke must use a non-strict mock** (`npm run mock`).

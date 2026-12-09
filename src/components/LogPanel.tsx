@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Terminal, Trash2 } from 'lucide-react';
+import { useT } from '../i18n';
 import type { LogEntry } from '../types';
 
 export function LogPanel({
@@ -11,6 +12,7 @@ export function LogPanel({
   logs: LogEntry[];
   onClear: () => void;
 }) {
+  const { t } = useT();
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
 
@@ -30,9 +32,9 @@ export function LogPanel({
         className="flex w-full items-center gap-2 px-4 py-2 text-left text-xs text-slate-500 hover:bg-slate-50 cursor-pointer"
       >
         <Terminal className="h-3.5 w-3.5" />
-        <span className="font-medium text-slate-600">运行日志</span>
+        <span className="font-medium text-slate-600">{t('log.title')}</span>
         <span className="text-slate-400">（{logs.length}）</span>
-        <span className="ml-2 flex-1 truncate text-slate-400">{last ? last.msg : '暂无日志'}</span>
+        <span className="ml-2 flex-1 truncate text-slate-400">{last ? last.msg : t('log.empty')}</span>
         <span
           role="button"
           tabIndex={0}
@@ -47,7 +49,7 @@ export function LogPanel({
             }
           }}
           className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-          title="清空日志"
+          title={t('log.clear')}
         >
           <Trash2 className="h-3.5 w-3.5" />
         </span>
@@ -55,7 +57,7 @@ export function LogPanel({
       </button>
       {open && (
         <div ref={boxRef} className="h-48 overflow-y-auto bg-slate-900 px-4 py-2 font-mono text-[11px] leading-5">
-          {logs.length === 0 && <div className="text-slate-500">暂无日志</div>}
+          {logs.length === 0 && <div className="text-slate-500">{t('log.empty')}</div>}
           {logs.map((l) => {
             const color =
               l.level === 'error'

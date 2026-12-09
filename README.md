@@ -8,6 +8,8 @@
 [![React](https://img.shields.io/badge/react-19-61dafb)](https://react.dev)
 [![TypeScript](https://img.shields.io/badge/typescript-7-3178c6)](https://www.typescriptlang.org)
 
+中文 | **[English](README_EN.md)**
+
 支持所有 **OpenAI 兼容**接口（OpenAI、DeepSeek、百炼、智谱、Moonshot、硅基流动、火山方舟、Groq、OpenRouter、Ollama、new-api / one-api 及各类中转站），以及 **Anthropic Messages** 格式。
 
 ## 目录

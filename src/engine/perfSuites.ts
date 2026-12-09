@@ -1,7 +1,7 @@
 // 性能测试套件：基线 / 并发压测 / 长输出 / 长上下文 / 稳定性
 
 import { chat, estimateMessagesTokens, estimateTokens } from '../lib/client';
-import { buildStats, errorBreakdown, fmtMs, fmtNum, fmtPct, fmtRate, throughputOf } from '../lib/stats';
+import { buildStats, errorBreakdown, fmtMs, fmtNum, fmtPct, fmtRate, percentile, throughputOf } from '../lib/stats';
 import { renderVisionFixture } from '../kvv/vision';
 import type {
   CapacityProfileSummary,
@@ -67,17 +67,27 @@ export async function oneRequest(
   const t0 = performance.now();
   const samples: { t: number; c: number }[] = [];
   let cum = 0;
-  const onDelta = o.trackProgress
+  // ITL 采样：相邻内容分片的到达间隔（首分片不计——它的间隔是 TTFT，不属于解码段）。
+  // 流式时总是采集；数组上限防止超长输出占内存（几千分片已足够代表）。
+  const streaming = o.stream ?? ctx.cfg.stream;
+  const deltaGaps: number[] = [];
+  let lastDeltaAt = -1;
+  const onDelta = streaming
     ? (text: string) => {
-        cum += text.length;
-        samples.push({ t: performance.now() - t0, c: cum });
+        const now = performance.now() - t0;
+        if (lastDeltaAt >= 0 && deltaGaps.length < 8192) deltaGaps.push(now - lastDeltaAt);
+        lastDeltaAt = now;
+        if (o.trackProgress) {
+          cum += text.length;
+          samples.push({ t: now, c: cum });
+        }
       }
     : undefined;
   const r = await chat(ctx.cfg, {
     messages: o.messages,
     maxTokens: o.maxTokens,
     temperature: o.temperature,
-    stream: o.stream ?? ctx.cfg.stream,
+    stream: streaming,
     signal: ctx.signal,
     onDelta,
   });
@@ -95,6 +105,12 @@ export async function oneRequest(
   }
   const decodeMs =
     r.streamed && r.ttftMs != null ? Math.max(1, r.totalMs - r.ttftMs) : Math.max(1, r.totalMs);
+  // ITL（genai-perf 口径）：解码段耗时 ÷（输出 token 数 − 1）。无 usage 时用分片数近似。
+  const outUnits = r.completionTokens > 1 ? r.completionTokens : r.chunkCount;
+  const itlMs = r.ok && r.streamed && outUnits > 1 ? decodeMs / (outUnits - 1) : null;
+  // ITL 波动：分片到达间隔的 P95，捕捉流式卡顿（样本太少则不具有统计意义）
+  const itlP95Ms =
+    deltaGaps.length >= 4 ? percentile([...deltaGaps].sort((a, b) => a - b), 95) : null;
   const rec: RequestRecord = {
     id: nextId(o.suiteId),
     suiteId: o.suiteId,
@@ -110,6 +126,8 @@ export async function oneRequest(
     completionTokens: r.completionTokens,
     tokensEstimated: r.tokensEstimated,
     tps: r.ok ? (r.completionTokens / decodeMs) * 1000 : 0,
+    itlMs,
+    itlP95Ms,
     content: r.content,
     reasoning: r.reasoning,
     finishReason: r.finishReason,
@@ -173,6 +191,7 @@ function finish(
     ttft: buildStats(records, (r) => r.ttftMs),
     total: buildStats(records, (r) => r.totalMs),
     tps: buildStats(records, (r) => (r.tps > 0 ? r.tps : null)),
+    itl: buildStats(records, (r) => r.itlMs),
     table: extra.table,
     tables: extra.tables,
     kpis: extra.kpis,
@@ -1588,17 +1607,22 @@ async function dispatchPhase(
     maxInFlight: number;
     maxTokens: number;
     makeMessages: (i: number) => ChatMessage[];
+    /** 到达分布：uniform 固定间隔；poisson 指数间隔（模拟真实流量的突发抖动） */
+    arrival?: 'uniform' | 'poisson';
   },
 ): Promise<QpsPhaseResult> {
   const records: RequestRecord[] = [];
-  const interval = 1000 / o.qps;
+  const meanGap = 1000 / o.qps;
+  // 均匀分布：固定间隔；泊松到达：指数分布间隔（均值 = meanGap），模拟真实流量的突发
+  const nextGap =
+    o.arrival === 'poisson' ? () => -Math.log(1 - Math.random()) * meanGap : () => meanGap;
   const start = performance.now();
   const endAt = start + o.durationMs;
   const inflight = new Set<Promise<void>>();
   let sent = 0;
+  let nextAt = start; // 第一个请求立即发送
   while (performance.now() < endAt && !ctx.signal.aborted) {
-    const scheduleAt = start + sent * interval;
-    const waitMs = scheduleAt - performance.now();
+    const waitMs = nextAt - performance.now();
     if (waitMs > 0) await sleepMs(waitMs);
     if (performance.now() >= endAt) break;
     if (inflight.size >= o.maxInFlight) {
@@ -1606,6 +1630,7 @@ async function dispatchPhase(
       continue;
     }
     const i = sent++;
+    nextAt += nextGap(); // 排定下一个请求的发送时刻
     const p = oneRequest(ctx, {
       suiteId: 'qps-bench',
       label: `${o.phaseName}#${i}`,
@@ -1691,6 +1716,7 @@ const qpsBench: PerfSuiteDef = {
       durationMs: p.qpsDurationSec * 1000,
       maxInFlight: p.qpsMaxInFlight,
       maxTokens: p.qpsOutputTokens,
+      arrival: p.qpsArrival,
       makeMessages: (i) => {
         const parts: Record<string, unknown>[] = [];
         if (imageDataUrl && videoPct > 0 && i % Math.max(1, Math.round(100 / videoPct)) === 0) {
@@ -1715,6 +1741,7 @@ const qpsBench: PerfSuiteDef = {
       durationMs: p.qpsNoCacheDurationSec * 1000,
       maxInFlight: p.qpsMaxInFlight,
       maxTokens: p.qpsOutputTokens,
+      arrival: p.qpsArrival,
       makeMessages: (i) => [
         {
           role: 'user',
@@ -1724,15 +1751,19 @@ const qpsBench: PerfSuiteDef = {
     });
 
     // 汇总（正式记录 = 有缓存 + 无缓存，预热不进入统计）
+    if (p.qpsArrival === 'poisson') {
+      notes.push('到达模式：泊松分布（指数间隔），模拟真实流量的突发抖动；均匀模式为固定间隔。');
+    }
     const records = [...cached.records, ...nocache.records];
     const phaseRows: (string | number)[][] = [];
     const summarize = (phase: QpsPhaseResult, name: string) => {
       const ok = phase.records.filter((r) => r.ok);
       const emptyWarn = ok.filter((r) => !r.content.trim() && !r.reasoning.trim()).length;
       const s = buildStats(phase.records, (r) => r.totalMs);
+      const itl = buildStats(phase.records, (r) => r.itlMs);
       const tp = throughputOf(phase.records, phase.wallMs);
       const actualQps = phase.wallMs > 0 ? phase.sent / (phase.wallMs / 1000) : 0;
-      return { s, tp, emptyWarn, actualQps, name };
+      return { s, itl, tp, emptyWarn, actualQps, name };
     };
     const cachedS = summarize(cached, '有缓存');
     const nocacheS = summarize(nocache, '无缓存');
@@ -1748,12 +1779,13 @@ const qpsBench: PerfSuiteDef = {
         fmtNum(x.actualQps),
         fmtRate(x.tp.tpm),
         fmtMs(x.s.p95),
+        x.itl.ok ? fmtMs(x.itl.p50) : '—',
         verdict(x.tp.tpm),
       ]);
     }
     const table: PerfTable = {
       title: '双场景压测结果（TPM 含收尾、不含预热）',
-      columns: ['场景', '成功/发起', '成功率', '空响应警告', '实测 QPS', 'TPM', 'P95', '判定'],
+      columns: ['场景', '成功/发起', '成功率', '空响应警告', '实测 QPS', 'TPM', 'P95', 'ITL P50', '判定'],
       rows: phaseRows,
     };
     const kpis = [

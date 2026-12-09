@@ -18,6 +18,7 @@ import type {
 import { casePrompt } from './funcCases';
 import { PERF_SUITES } from './perfSuites';
 import { buildFindings, computeScore } from '../lib/scoring';
+import { sloOf } from '../lib/stats';
 import type { KvvParams, KvvSuiteResult } from '../kvv/suites';
 import type { AccParams, AccuracyRow, AccSuiteResult } from '../acceptance/suites';
 import { DEFAULT_STANDARD } from '../lib/standard';
@@ -278,6 +279,9 @@ export async function runPerfSuites(
     if (ctx.signal.aborted) {
       suite.notes = [...suite.notes, '测试被手动中止，以上为已完成部分的数据。'];
     }
+    // 统一计算 SLO 达标率（goodput）：流式按 TTFT+ITL 判定，非流式按端到端耗时判定
+    const slo = sloOf(suite.records, ctx.params.sloTtftMs, ctx.params.sloItlMs);
+    if (slo) suite.slo = slo;
     out.push(suite);
     ctx.onSuite?.(suite, i + 1, defs.length);
     ctx.log(

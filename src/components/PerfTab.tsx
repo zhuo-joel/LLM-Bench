@@ -173,6 +173,28 @@ export function PerfTab({
               onChange={(e) => set('longOutputCount', Math.max(1, Number(e.target.value)))}
             />
           </Field>
+          <Field label="SLO·TTFT 阈值（ms）" hint="goodput：首 token 不超过该值">
+            <input
+              className={inputCls}
+              type="number"
+              min={100}
+              step={100}
+              disabled={running}
+              value={params.sloTtftMs}
+              onChange={(e) => set('sloTtftMs', Math.max(100, Number(e.target.value)))}
+            />
+          </Field>
+          <Field label="SLO·ITL 阈值（ms）" hint="goodput：token 间延迟不超过该值">
+            <input
+              className={inputCls}
+              type="number"
+              min={10}
+              step={10}
+              disabled={running}
+              value={params.sloItlMs}
+              onChange={(e) => set('sloItlMs', Math.max(10, Number(e.target.value)))}
+            />
+          </Field>
           <Field label="上下文长度（tokens，逗号分隔）" hint="例如 2000,8000,16000,32000">
             <input
               className={inputCls}
@@ -449,6 +471,17 @@ export function PerfTab({
                 value={params.qpsTarget}
                 onChange={(e) => set('qpsTarget', Math.max(0.1, Number(e.target.value)))}
               />
+            </Field>
+            <Field label="到达模式" hint="均匀=固定间隔；泊松=突发抖动">
+              <select
+                className={inputCls}
+                disabled={running}
+                value={params.qpsArrival}
+                onChange={(e) => set('qpsArrival', e.target.value as 'uniform' | 'poisson')}
+              >
+                <option value="uniform">均匀（固定间隔）</option>
+                <option value="poisson">泊松（突发抖动）</option>
+              </select>
             </Field>
             <Field label="输入预算（tokens）" hint="默认 64000（64K 输入）">
               <input

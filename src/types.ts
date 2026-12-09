@@ -79,6 +79,10 @@ export interface RequestRecord {
   tokensEstimated: boolean;
   /** 解码吞吐 tokens/s */
   tps: number;
+  /** 平均 token 间延迟（ms/token），genai-perf ITL 口径：解码段耗时 ÷（输出 token 数 − 1）；非流式或样本不足为 null */
+  itlMs: number | null;
+  /** 分片到达间隔 P95（ms），反映流式是否卡顿；样本不足为 null */
+  itlP95Ms: number | null;
   content: string;
   reasoning: string;
   finishReason: string;
@@ -168,6 +172,26 @@ export interface PerfParams {
   qpsStandardTpm: number;
   /** QPS 定额压测：有缓存场景混入图片的请求占比（%，不支持图片的渠道强制为 0） */
   qpsVideoPct: number;
+  /** QPS 定额压测：到达分布，uniform 固定间隔 / poisson 泊松突发（模拟真实流量抖动） */
+  qpsArrival: 'uniform' | 'poisson';
+  /** SLO：TTFT 阈值（ms），用于 goodput 达标率判定 */
+  sloTtftMs: number;
+  /** SLO：ITL 阈值（ms/token），用于 goodput 达标率判定 */
+  sloItlMs: number;
+}
+
+/** SLO 达标（goodput）：同时满足 TTFT 与 ITL 阈值的请求占比 */
+export interface SloSummary {
+  /** TTFT 阈值（ms） */
+  ttftMs: number;
+  /** ITL 阈值（ms/token） */
+  itlMs: number;
+  /** 参与判定的成功请求数 */
+  total: number;
+  /** 达标的请求数 */
+  meet: number;
+  /** 达标率（%） */
+  rate: number;
 }
 
 export interface PerfTable {
@@ -254,6 +278,8 @@ export interface PerfSuiteResult {
   ttft: Stats;
   total: Stats;
   tps: Stats;
+  /** token 间延迟（ITL）统计，反映流式「打字速度」 */
+  itl: Stats;
   table?: PerfTable;
   /** 附加表格（明细等） */
   tables?: PerfTable[];
@@ -272,6 +298,8 @@ export interface PerfSuiteResult {
   probe?: ContextProbeSummary;
   /** 超长任务结论（仅 long-task 套件） */
   longTask?: LongTaskSummary;
+  /** SLO 达标率（goodput），流式按 TTFT+ITL 判定，非流式按端到端耗时判定 */
+  slo?: SloSummary;
   /** 供图表使用的序列 */
   series?: {
     name: string;

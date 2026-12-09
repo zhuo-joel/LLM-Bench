@@ -113,6 +113,19 @@ async function main() {
       s.records.length > 0 && (!expectAllOk || s.total.successRate === 100) && s.total.ok > 0,
     );
   }
+  const baseSuite = suites.find((s) => s.id === 'baseline');
+  check(
+    'ITL（token 间延迟）统计',
+    !!baseSuite && baseSuite.itl.ok > 0 && baseSuite.itl.p50 > 0,
+    baseSuite ? `P50 ${baseSuite.itl.p50.toFixed(1)} ms · P95 ${baseSuite.itl.p95.toFixed(1)} ms · 样本 ${baseSuite.itl.ok}` : '无 baseline',
+  );
+  check(
+    'SLO 达标率（goodput）统计',
+    !!baseSuite?.slo && baseSuite.slo.total > 0 && baseSuite.slo.rate >= 0 && baseSuite.slo.rate <= 100,
+    baseSuite?.slo
+      ? `${baseSuite.slo.meet}/${baseSuite.slo.total} 达标（${baseSuite.slo.rate.toFixed(0)}%），TTFT≤${baseSuite.slo.ttftMs}ms / ITL≤${baseSuite.slo.itlMs}ms`
+      : '无 slo',
+  );
   const conc = suites.find((s) => s.id === 'concurrency');
   check('并发压测生成表格与序列', !!conc?.table && (conc?.series?.length ?? 0) >= 2);
   const capSuite = suites.find((s) => s.id === 'capacity');

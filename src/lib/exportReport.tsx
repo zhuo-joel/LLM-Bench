@@ -163,6 +163,11 @@ export function toMarkdown(report: Report): string {
 
   if (report.perf.suites.length) {
     L.push('## 性能测试', '');
+    const pp = report.perf.params;
+    L.push(
+      `> 形态锁定（可复现）：并发级别 ${pp.concurrencyLevels.join('/')}（每级 ${pp.requestsPerLevel} 请求） · QPS 定额 ${pp.qpsTarget}/s（${pp.qpsArrival === 'poisson' ? '泊松突发' : '均匀'}到达，输入 ${fmtNum(pp.qpsInputTokens / 1000)}K/输出 ${pp.qpsOutputTokens} tokens） · SLO TTFT≤${fmtMs(pp.sloTtftMs)} / ITL≤${fmtMs(pp.sloItlMs)} · 上下文阶梯 ${pp.contextLengths.join('/')}`,
+      '',
+    );
     for (const s of report.perf.suites) {
       L.push(`### ${s.name}`, '', `> ${s.desc}`, '');
       L.push('| 指标 | 数值 |', '| --- | --- |');
@@ -170,6 +175,12 @@ export function toMarkdown(report: Report): string {
       L.push(`| TTFT P50 / P95 / P99 | ${fmtMs(s.ttft.p50)} / ${fmtMs(s.ttft.p95)} / ${fmtMs(s.ttft.p99)} |`);
       L.push(`| 总耗时 P50 / P95 / 最大 | ${fmtMs(s.total.p50)} / ${fmtMs(s.total.p95)} / ${fmtMs(s.total.max)} |`);
       L.push(`| 解码吞吐 均值 / P50 | ${fmtNum(s.tps.mean)} / ${fmtNum(s.tps.p50)} tok/s |`);
+      if (s.itl.ok) {
+        L.push(`| ITL P50 / P95 | ${fmtMs(s.itl.p50)} / ${fmtMs(s.itl.p95)} |`);
+      }
+      if (s.slo) {
+        L.push(`| SLO 达标率 | ${fmtPct(s.slo.rate, 0)}（${s.slo.meet}/${s.slo.total}，TTFT≤${fmtMs(s.slo.ttftMs)} 且 ITL≤${fmtMs(s.slo.itlMs)}） |`);
+      }
       L.push(`| 套件耗时 | ${fmtDuration(s.durationMs)} |`);
       for (const k of s.kpis ?? []) {
         L.push(`| ${k.label} | ${k.value}${k.sub ? `（${k.sub}）` : ''} |`);

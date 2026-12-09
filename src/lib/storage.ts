@@ -83,6 +83,9 @@ export const DEFAULT_PERF_PARAMS: PerfParams = {
   qpsMaxInFlight: 500,
   qpsStandardTpm: 0,
   qpsVideoPct: 0,
+  qpsArrival: 'uniform',
+  sloTtftMs: 2000,
+  sloItlMs: 100,
 };
 
 export const DEFAULT_FUNC_PARAMS: FuncParams = {
@@ -215,6 +218,15 @@ export function loadPerfParams(): PerfParams {
   }
   if (!Number.isFinite(p.qpsVideoPct) || p.qpsVideoPct < 0 || p.qpsVideoPct > 100) {
     p.qpsVideoPct = DEFAULT_PERF_PARAMS.qpsVideoPct;
+  }
+  if (!Number.isFinite(p.sloTtftMs) || p.sloTtftMs <= 0) {
+    p.sloTtftMs = DEFAULT_PERF_PARAMS.sloTtftMs;
+  }
+  if (p.qpsArrival !== 'uniform' && p.qpsArrival !== 'poisson') {
+    p.qpsArrival = DEFAULT_PERF_PARAMS.qpsArrival;
+  }
+  if (!Number.isFinite(p.sloItlMs) || p.sloItlMs <= 0) {
+    p.sloItlMs = DEFAULT_PERF_PARAMS.sloItlMs;
   }
   return p;
 }

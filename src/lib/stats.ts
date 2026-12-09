@@ -1,4 +1,4 @@
-import type { RequestRecord, Stats } from '../types';
+import type { RequestRecord, SloSummary, Stats } from '../types';
 
 export function percentile(sorted: number[], p: number): number {
   if (!sorted.length) return 0;
@@ -44,6 +44,7 @@ export function summarizeRecords(records: RequestRecord[]) {
     ttft: buildStats(records, (r) => r.ttftMs),
     total: buildStats(records, (r) => r.totalMs),
     tps: buildStats(records, (r) => (r.tps > 0 ? r.tps : null)),
+    itl: buildStats(records, (r) => r.itlMs),
   };
 }
 
@@ -78,6 +79,23 @@ export function throughputOf(records: RequestRecord[], wallMs: number): Throughp
     promptTokens,
     completionTokens,
   };
+}
+
+/**
+ * SLO 达标率（goodput）：同时满足 TTFT 与 ITL 阈值的请求占比。
+ * 流式请求按 TTFT + ITL 判定；非流式请求（无 TTFT）按端到端耗时 ≤ ttftMs 判定。
+ * 无成功请求时返回 null。
+ */
+export function sloOf(records: RequestRecord[], ttftMs: number, itlMs: number): SloSummary | null {
+  const ok = records.filter((r) => r.ok);
+  if (!ok.length) return null;
+  const meet = ok.filter((r) => {
+    if (r.ttftMs != null && r.itlMs != null) {
+      return r.ttftMs <= ttftMs && r.itlMs <= itlMs;
+    }
+    return r.totalMs <= ttftMs;
+  }).length;
+  return { ttftMs, itlMs, total: ok.length, meet, rate: (meet / ok.length) * 100 };
 }
 
 /** 大数字缩写：1234 → 1.2K，2345678 → 2.35M */

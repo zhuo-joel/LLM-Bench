@@ -65,6 +65,7 @@ const message = execFileSync('git', ['log', '-1', '--pretty=%B'], { encoding: 'u
 
 let baseParent = [];
 let lastSha = null;
+let activatedFirst = false; // 仅当本次用 Contents API 写入了首个文件才为 true
 // 探测仓库是否已有首个提交
 try {
   const ref = await gh('GET', `/repos/${REPO}/git/refs/heads/${BRANCH}`);
@@ -82,11 +83,12 @@ try {
   });
   lastSha = put.commit.sha;
   baseParent = [lastSha];
+  activatedFirst = true;
   console.log(`仓库为空，已用 Contents API 激活：${first.path} → ${lastSha.slice(0, 7)}`);
 }
 
 const tree = [];
-const startIdx = lastSha ? 1 : 0; // 首个文件已通过 Contents API 写入
+const startIdx = activatedFirst ? 1 : 0; // 仅空仓库激活时跳过首个文件
 for (let i = startIdx; i < files.length; i++) {
   const f = files[i];
   const content = readFileSync(f.path);

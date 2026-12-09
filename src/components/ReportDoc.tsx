@@ -59,6 +59,18 @@ function SuiteBlock({ suite }: { suite: PerfSuiteResult }) {
           value={suite.tps.ok ? `${fmtNum(suite.tps.mean)} tok/s` : '—'}
           sub={suite.tps.ok ? `P50 ${fmtNum(suite.tps.p50)}` : undefined}
         />
+        <Kpi
+          label="ITL P50"
+          value={suite.itl.ok ? fmtMs(suite.itl.p50) : '—'}
+          sub={suite.itl.ok ? `P95 ${fmtMs(suite.itl.p95)}` : '非流式无法测量'}
+        />
+        {suite.slo && (
+          <Kpi
+            label="SLO 达标率"
+            value={fmtPct(suite.slo.rate, 0)}
+            sub={`TTFT≤${fmtMs(suite.slo.ttftMs)} 且 ITL≤${fmtMs(suite.slo.itlMs)}`}
+          />
+        )}
         <Kpi label="套件耗时" value={fmtDuration(suite.durationMs)} />
         {(suite.kpis ?? []).map((k) => (
           <Kpi key={k.label} label={k.label} value={k.value} sub={k.sub} />
@@ -664,6 +676,7 @@ export function ReportDoc({ report, showDetails = true }: { report: Report; show
   const { endpoint, score } = report;
   // 只跑 KVV 预检时不展示误导性的 0 分评级
   const hasScored = report.perf.suites.length > 0 || report.func.results.length > 0;
+  const pp = report.perf.params;
   return (
     <div className="rb">
       <div className="rb-head">
@@ -781,6 +794,12 @@ export function ReportDoc({ report, showDetails = true }: { report: Report; show
           <p className="rb-desc">
             测试参数：温度 {endpoint.temperature} · 最大输出 {endpoint.maxTokens} tokens · 超时{' '}
             {endpoint.timeoutMs} ms · {endpoint.stream ? '流式' : '非流式'}请求
+          </p>
+          <p className="rb-desc">
+            形态锁定（可复现）：并发级别 {pp.concurrencyLevels.join('/')}（每级 {pp.requestsPerLevel}{' '}
+            请求） · QPS 定额 {pp.qpsTarget}/s（{pp.qpsArrival === 'poisson' ? '泊松突发' : '均匀'}到达，输入{' '}
+            {fmtNum(pp.qpsInputTokens / 1000)}K/输出 {pp.qpsOutputTokens} tokens） · SLO TTFT≤
+            {fmtMs(pp.sloTtftMs)} / ITL≤{fmtMs(pp.sloItlMs)} · 上下文阶梯 {pp.contextLengths.join('/')}
           </p>
           {report.perf.suites.map((s) => (
             <SuiteBlock suite={s} key={s.id} />

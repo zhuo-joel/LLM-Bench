@@ -241,6 +241,39 @@ export function buildFindings(
     });
   }
 
+  // ITL（token 间延迟）：用户感知的「打字速度」，取基线（单并发最纯净）
+  if (base && base.itl.ok > 0) {
+    const v = base.itl.p50;
+    const p95 = base.itl.p95;
+    out.push({
+      level: v <= 50 ? 'good' : v <= 100 ? 'info' : v <= 200 ? 'warn' : 'bad',
+      title: `Token 间延迟 P50 ${fmtMs(v)}`,
+      detail: `${
+        v <= 50
+          ? '流式输出流畅，逐 token 推送节奏好。'
+          : v <= 100
+            ? '打字速度中等，对话可接受。'
+            : '流式有明显卡顿感，长输出场景体验差。'
+      }${p95 > v * 3 ? ` P95 达 ${fmtMs(p95)}，波动较大，可能存在解码后段掉速或调度抖动。` : ''}`,
+    });
+  }
+
+  // SLO 达标率（goodput）：汇总各套件，反映「多少请求满足服务等级目标」
+  const withSlo = suites.filter((s) => s.slo && s.slo.total > 0);
+  if (withSlo.length) {
+    const total = withSlo.reduce((a, s) => a + s.slo!.total, 0);
+    const meet = withSlo.reduce((a, s) => a + s.slo!.meet, 0);
+    const rate = total > 0 ? (meet / total) * 100 : 0;
+    const th = withSlo[0].slo!;
+    out.push({
+      level: rate >= 99 ? 'good' : rate >= 95 ? 'info' : rate >= 85 ? 'warn' : 'bad',
+      title: `SLO 达标率 ${fmtPct(rate, 0)}`,
+      detail: `目标：TTFT ≤ ${fmtMs(th.ttftMs)} 且 ITL ≤ ${fmtMs(th.itlMs)}。${meet}/${total} 个成功请求达标。${
+        rate >= 95 ? '服务等级目标基本达成。' : '达标率偏低，说明高负载下延迟或卡顿超出服务等级目标。'
+      }`,
+    });
+  }
+
   // 错误
   const errs = errorBreakdown(allRecords);
   if (errs.length) {

@@ -11,3 +11,5 @@ dist-verify-report
 示例评测报告*.html
 示例评测报告*.md
 示例报告-截图-*.png
+dist-smoke-acc
+dist-verify-i18n

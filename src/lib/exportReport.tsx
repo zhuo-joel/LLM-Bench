@@ -8,7 +8,7 @@ import type { FuncResult, Report } from '../types';
 import { kvvGate } from '../kvv/suites';
 import { accGate, accuracyVerdict } from '../acceptance/suites';
 import { KVV_OFFICIAL_BASELINES, KVV_REPO_URL } from '../kvv/data';
-import { t } from '../i18n';
+import { t, I18nProvider } from '../i18n';
 
 function statusText(r: FuncResult): string {
   if (!r.ok) return t('rd.verdict.reqFail');
@@ -247,7 +247,13 @@ function escapeHtml(s: string): string {
 }
 
 export function toHtml(report: Report): string {
-  const body = renderToStaticMarkup(<ReportDoc report={report} showDetails />);
+  // renderToStaticMarkup 是独立 React 树，必须自带 I18nProvider，
+  // 否则 useT() 落到默认 context（t 为恒等函数），导出内容全是原始 key
+  const body = renderToStaticMarkup(
+    <I18nProvider>
+      <ReportDoc report={report} showDetails />
+    </I18nProvider>,
+  );
   const title = t('ex.fileTitle', { model: report.endpoint.model });
   return `<!doctype html>
 <html lang="zh-CN">
